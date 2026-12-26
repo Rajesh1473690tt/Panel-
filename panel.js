@@ -351,8 +351,9 @@ const back = [btn('⬅️ Back', 'menu')];
 
 // one screen per chat: it is edited in place, every send and edit is a rich message
 const screen = {};
-async function ui(chat_id, title, { text = '', table = [], rows = [], fresh = false } = {}) {
-  const blocks = [{ type: 'heading', size: 3, text: title }];
+const START_PHOTO = 'https://files.catbox.moe/05o7cf.png';
+async function ui(chat_id, title, { text = '', table = [], rows = [], fresh = false, photo = '' } = {}) {
+  const blocks = [...(photo ? [{ type: 'photo', photo: { type: 'photo', media: photo } }] : []), { type: 'heading', size: 3, text: title }];
   if (text) blocks.push({ type: 'paragraph', text });
   if (table.length) blocks.push({ type: 'table', is_bordered: true, is_striped: true,
     cells: table.map((r) => r.map((c) => ({ text: String(c), align: 'left', valign: 'middle' }))) });
@@ -364,7 +365,11 @@ async function ui(chat_id, title, { text = '', table = [], rows = [], fresh = fa
     if (r.ok || /not modified/.test(r.description)) return;
   }
   const r = await tg('sendRichMessage', { chat_id, rich_message }).catch(fail);
-  if (!r.ok) return console.error('rich:', r.description);
+  if (!r.ok) {
+    console.error('rich:', r.description);
+    // the menu still has to arrive if Telegram cannot load the picture
+    return photo ? ui(chat_id, title, { text, table, rows, fresh }) : undefined;
+  }
   if (!fresh) screen[chat_id] = r.result.message_id;
 }
 const say = (chat_id, text) => ui(chat_id, 'NOLOVE PANEL', { text, rows: [back] });
@@ -384,6 +389,7 @@ function consume(id, mode) {
 const inviteLink = (id) => `https://t.me/${botName}?start=ref${id}`;
 
 const menu = (chat, id, first = '') => ui(chat, 'NOLOVE PANEL', {
+  photo: START_PHOTO,
   text: `Hi ${first} 👋\nPick an option below`,
   table: [['💰 Balance', id === OWNER ? 'Unlimited' : `${points(id)} pts`], ['🖥 Panels', `${panelOf(id) ? 1 : 0} / 1`], ['👑 Plan', id === OWNER ? 'Owner (Free)' : '2 GB'], ['📡 Status', 'Online']],
   rows: [[btn('🖥 Create Panel', 'create', 'success'), btn('My Panels', 'my', 'primary')],
