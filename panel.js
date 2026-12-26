@@ -180,8 +180,11 @@ nav{position:fixed;bottom:16px;left:0;right:0;display:flex;justify-content:cente
 h2{margin:0 0 12px;font-weight:900;color:#fff}#files div{align-items:center;color:#ffd9d9}#files span{flex:1}#files button{margin:0;padding:0 8px;border:0;background:none}
 #sheet{position:fixed;left:12px;right:12px;bottom:90px;z-index:3;background:#241a19;border-radius:18px;padding:12px}#sheet button,#bar button{width:100%}
 #bar{position:fixed;left:12px;right:12px;bottom:84px;display:flex;gap:10px}#bar button{background:var(--r);color:#fff}
+#login{max-width:420px;margin:0 auto;padding:18vh 20px 0;text-align:center}#login h1{font-size:30px;margin:0 0 36px}
+#login label{display:block;text-align:left;color:#777;font-size:14px;margin-bottom:22px}#login input{display:block;width:100%;background:#fff;color:#000;border:3px solid #ccd3da;border-radius:6px;margin-top:6px;font-size:18px}
+#login button{width:100%;background:#3b82f6;color:#fff;border:0;border-radius:40px;padding:19px}#login a,#login footer{display:block;color:#777;text-decoration:none;margin-top:26px;font-size:14px}
 </style>
-<div id=login><h3>Login</h3><input id=u placeholder=username autocapitalize=none> <input id=p type=password placeholder=password> <button onclick=login()>Login</button></div>
+<div id=login><h1>Login to Continue</h1><label>USERNAME<input id=u autocapitalize=none autocomplete=username></label><label>PASSWORD<input id=p type=password autocomplete=current-password onkeydown="if(event.key=='Enter')login()"></label><button onclick=login()>Login</button><a href="https://t.me/ApXeminibot" target=_blank rel=noopener>FORGOT PASSWORD?</a><footer>NOLOVE Panel</footer></div>
 <div id=app hidden>
 <h2>NOLOVE <small id=dot></small></h2><div id=menu hidden></div><div id=sheet hidden></div>
 <section id=Terminal><div class=ctl><button style="background:#4a1214" onclick=run()>▶</button><button style="background:#e6b10f" onclick=restart()>⟳</button><button style="background:var(--r)" onclick="act('/stop')">■</button></div>
@@ -434,7 +437,7 @@ async function beginCreate(chat, id, mode = 'paid') {
   if (!days) return refuse(chat, id, mode);
   if (full()) return say(chat, 'এখন সার্ভার ভর্তি, পরে চেষ্টা করুন');
   if (mine) {
-    users[mine].exp = Date.now() + days * 864e5; consume(id, mode); save(); note(id, `renewed ${days} days`);
+    users[mine].exp = Date.now() + days * 864e5; users[mine].paid = id === OWNER || mode === 'free' ? 0 : COST; users[mine].mode = mode; consume(id, mode); save(); note(id, `renewed ${days} days`);
     return card(chat, mine);
   }
   steps[id] = { step: 'user', mode };
@@ -446,7 +449,7 @@ async function finishCreate(chat, id, name, pass, mode = 'paid') {
   if (panelOf(id) || !days || full()) return beginCreate(chat, id, mode);
   if (Object.hasOwn(users, name)) return say(chat, 'এই username নেওয়া হয়ে গেছে, আবার Create Panel চাপুন');
   const uid = Math.max(20000, ...Object.values(users).map((u) => u.uid)) + 1;
-  users[name] = { tg: id, uid, pass: hash(pass), approved: true, exp: Date.now() + days * 864e5, node: '24' };
+  users[name] = { tg: id, uid, pass: hash(pass), approved: true, exp: Date.now() + days * 864e5, node: '24', paid: id === OWNER || mode === 'free' ? 0 : COST, mode };
   prepareHome(name); save(); consume(id, mode); note(id, `created ${name} (${days} days)`);
   await card(chat, name, pass);
   if (id !== OWNER) await ui(OWNER, 'নতুন প্যানেল', { fresh: true, text: `${name} (ID ${id})\nমুছতে: /remove ${name}` });
@@ -468,7 +471,7 @@ const pages = {
   adp: (chat) => contact(chat, 'Buy ADP', 'ADP কিনতে মালিকের সাথে কথা বলুন।'),
   support: (chat) => contact(chat, '🆘 Support', 'যেকোনো সমস্যায় মেসেজ দিন।'),
   history: (chat, id) => ui(chat, 'History', { text: member(id).history.join('\n') || 'কিছু নেই', rows: [back] }),
-  more: (chat) => ui(chat, 'More Features', { rows: [[btn('📊 Status', 'my', 'primary'), btn('❓ Help', 'help', 'primary')], back] }),
+  more: (chat) => ui(chat, 'More Features', { rows: [[btn('🖥 My Panel', 'my', 'primary'), btn('❓ Help', 'help', 'primary')], back] }),
   help: (chat) => say(chat, `১. Create Panel → NodeJS → 2GB\n২. username ও password দিন\n৩. Visit Panel থেকে লগইন করুন\n\nFree Time: ${TRIAL_DAYS} দিন, একবার। তারপর ${COST} pts = ${PLAN_DAYS} দিন।`),
   invite, my: myPanel, create: chooseType, node: chooseSize, size: (chat, id) => beginCreate(chat, id), free: (chat, id) => beginCreate(chat, id, 'free'),
   give: (chat, id) => { if (id !== OWNER) return; steps[id] = { step: 'give' }; return ui(chat, '➕ Give Points', { text: `লিখুন: @username 200\nএকবারে সর্বোচ্চ ${MAX_GIVE} pts`, rows: nav }); },
@@ -488,6 +491,16 @@ async function givePoints(chat, who, amount) {
   member(to).pts = points(to) + n; note(to, `owner gave ${n} pts`);
   await ui(to, '🎁 Points পেয়েছেন', { fresh: true, text: `+${n} pts\nBalance: ${points(to)} pts`, rows: [back] });
   return ui(chat, '✅ পাঠানো হয়েছে', { text: `${who} +${n} pts\nতার balance: ${points(to)} pts`, rows: [back] });
+}
+function status(chat) {
+  const names = Object.keys(users);
+  const table = [['Panel', 'Telegram', 'GB', 'PTS'], ...names.map((n) => {
+    const u = users[n], tgName = members[u.tg]?.username;
+    const cost = u.tg === OWNER ? 'Owner' : u.mode === 'free' ? 'Free' : u.paid ?? '-';
+    return [`${procs[n] ? '🟢' : expired(n) ? '⌛' : '🔴'} ${n}`, tgName ? '@' + tgName : u.tg, PLAN_GB, cost];
+  })];
+  return ui(chat, '📊 Status', { fresh: true, table: names.length ? table : [],
+    text: `মোট প্যানেল: ${names.length} | মোট GB: ${names.length * PLAN_GB} | খরচ PTS: ${names.reduce((a, n) => a + (users[n].paid || 0), 0)} | বট ইউজার: ${Object.keys(members).length}` });
 }
 async function onMessage(m) {
   if (m.chat.type !== 'private' || !m.text) return;
@@ -532,7 +545,7 @@ async function onMessage(m) {
     delete steps[id];
     return finishCreate(chat, id, s.name, text, s.mode);
   }
-  if (cmd === '/status') return myPanel(chat, id);
+  if (cmd?.toLowerCase() === '/status') return id === OWNER ? status(chat) : ui(chat, '❌ Cancelled', { fresh: true, text: 'এটা শুধু মালিক ব্যবহার করতে পারবে।' });
   if (cmd === '/delete') return pages.delete(chat, id);
   if (cmd === '/create') return chooseType(chat, id);
   return menu(chat, id, m.from.first_name);
