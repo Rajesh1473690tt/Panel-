@@ -116,7 +116,8 @@ function procsOfUid(uid) {
     try {
       const s = fs.readFileSync(`/proc/${pid}/status`, 'utf8');
       if (Number(s.match(/^Uid:\s+(\d+)/m)[1]) !== uid || /^State:\s+Z/m.test(s)) continue;
-      list.push({ pid: Number(pid), mb: Number((s.match(/^VmRSS:\s+(\d+)/m) || [0, 0])[1]) / 1024 });
+      const t = fs.readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ').pop().split(' ');
+      list.push({ pid: Number(pid), ticks: Number(t[11]) + Number(t[12]), mb: Number((s.match(/^VmRSS:\s+(\d+)/m) || [0, 0])[1]) / 1024 });
     } catch {}
   }
   return list;
@@ -136,7 +137,8 @@ function start(name, cmd, args) {
   env.PATH = bin + ':' + env.PATH;
   const child = spawn('prlimit', ['--nproc=64', '--fsize=104857600', '--', cmd, ...args],
     { cwd: home(name), uid, gid: uid, env });
-  procs[name] = { child };
+  procs[name] = { child, at: Date.now(), cpu: 0, mem: 0 };
+  child.stdin.on('error', () => {});
   child.stdout.on('data', (d) => addLog(name, d));
   child.stderr.on('data', (d) => addLog(name, d));
   const done = (msg) => { addLog(name, msg); if (procs[name]?.child === child) stop(name); };
@@ -145,7 +147,11 @@ function start(name, cmd, args) {
 }
 setInterval(() => {
   for (const name of Object.keys(procs)) {
-    const mb = procsOfUid(users[name].uid).reduce((a, p) => a + p.mb, 0);
+    const list = procsOfUid(users[name].uid), r = procs[name];
+    const mb = list.reduce((a, p) => a + p.mb, 0), ticks = list.reduce((a, p) => a + p.ticks, 0), now = Date.now();
+    // Linux counts 100 ticks a second, so ticks per second is percent of one core
+    if (r.last) r.cpu = Math.max(0, Math.round((ticks - r.ticks) * 1000 / (now - r.last)));
+    Object.assign(r, { ticks, last: now, mem: Math.round(mb) });
     if (expired(name)) { stop(name); addLog(name, '\n[মেয়াদ শেষ]\n'); }
     else if (mb > MAX_RAM_MB) { stop(name); addLog(name, `\n[RAM সীমা ${MAX_RAM_MB}MB পার হওয়ায় বন্ধ]\n`); }
   }
@@ -155,20 +161,32 @@ setInterval(() => {
 const sessions = new Map();
 const fails = new Map();
 const PAGE = `<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
-<title>Bot Panel</title><style>:root{color-scheme:light dark}body{font-family:system-ui,sans-serif;margin:12px}
-input,button,select,textarea{font-size:16px;padding:8px;margin:3px;border-radius:6px;border:1px solid #8888}
-textarea{width:95%;height:260px;font-family:monospace}pre{background:#000;color:#9f9;padding:8px;height:260px;overflow:auto;white-space:pre-wrap}
-#files{max-height:320px;overflow:auto;border:1px solid #8888;border-radius:6px;padding:6px}#files div{display:flex;gap:8px;padding:6px;word-break:break-all}#files input{width:20px;height:20px;margin:0}</style>
-<div id=login><h3>Login</h3><input id=u placeholder=username autocapitalize=none><input id=p type=password placeholder=password><button onclick=login()>Login</button></div>
-<div id=app hidden><h3 id=who></h3><p id=info></p>
-<input type=file id=up multiple><button onclick=upload()>Upload & Start</button><br>
-<button onclick=selAll()>Select All</button><button onclick=move()>Move</button><button onclick=del()>Delete</button><button onclick=unz()>Unzip</button><button onclick=mk()>New Folder</button>
-<div id=files></div>
-<input id=fn value=index.js><button onclick=openF()>Open</button><button onclick=saveF()>Save</button>
-<textarea id=ed spellcheck=false></textarea><br>
-<label>Node <select id=ver onchange=setVer()><option>24<option>23<option>22<option>20</select></label><br>
-<input id=main placeholder="main file (index.js)"><button onclick=run()>▶ Start</button><button onclick="act('/stop')">■ Stop</button>
-<pre id=log></pre></div>
+<title>Bot Panel</title><style>
+:root{color-scheme:dark;--r:#fa4244;--c:#151110}*{box-sizing:border-box}[hidden]{display:none!important}
+body{font-family:system-ui,sans-serif;background:#000;color:#fff;margin:0;padding:12px 12px 100px}
+input,button,select,textarea{font:inherit;color:#fff;background:var(--c);border:1px solid #3a2424;border-radius:14px;padding:11px;margin:3px 0}
+button{color:var(--r);font-weight:600}textarea{width:100%;height:50vh;font-family:monospace}
+.ctl{display:flex;gap:12px;margin-bottom:12px}.ctl button{flex:1;height:58px;border:0;border-radius:30px;font-size:24px;color:#fff}
+pre{background:var(--c);margin:0;height:52vh;overflow:auto;white-space:pre-wrap;word-break:break-all;padding:8px;font-size:13px;border-radius:14px 14px 0 0}
+#cmd{width:100%;margin:0 0 12px;border-radius:0 0 14px 14px;font-family:monospace}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.card{background:var(--c);border-radius:14px;padding:14px;color:#aaa;font-size:14px}.card b{display:block;color:#fff;font-size:21px;word-break:break-all}
+#files div{display:flex;gap:12px;background:var(--c);border-radius:12px;padding:13px;margin:6px 0;word-break:break-all}#files input{width:20px;height:20px;margin:0;accent-color:var(--r)}
+#menu{position:fixed;top:0;bottom:0;left:0;width:72%;max-width:300px;background:#000;border-right:1px solid #3a2424;overflow:auto;padding:12px;z-index:2}
+#menu button{display:block;width:100%;text-align:left;padding:18px;margin:0 0 9px;border:0}#menu button.on{background:var(--r);color:#fff}
+nav{position:fixed;bottom:16px;left:0;right:0;display:flex;justify-content:center;gap:36px}nav button{width:66px;height:58px;border-radius:30px;font-size:22px}
+</style>
+<div id=login><h3>Login</h3><input id=u placeholder=username autocapitalize=none> <input id=p type=password placeholder=password> <button onclick=login()>Login</button></div>
+<div id=app hidden>
+<div id=menu hidden></div>
+<section id=Terminal><div class=ctl><button style="background:#4a1214" onclick=run()>▶</button><button style="background:#e6b10f" onclick=restart()>⟳</button><button style="background:var(--r)" onclick="act('/stop')">■</button></div>
+<pre id=log></pre><input id=cmd placeholder="» Type a command..." onkeydown="if(event.key=='Enter')send()">
+<div class=grid id=stats></div></section>
+<section id=Files hidden><input type=file id=up multiple> <button onclick=upload()>Upload & Start</button><br>
+<button onclick=selAll()>Select All</button> <button onclick=move()>Move</button> <button onclick=del()>Delete</button> <button onclick=unz()>Unzip</button> <button onclick=mk()>New Folder</button>
+<div id=files></div><input id=fn value=index.js> <button onclick=openF()>Open</button> <button onclick=saveF()>Save</button><textarea id=ed spellcheck=false></textarea></section>
+<section id=Startup hidden><p>Node.js version</p><select id=ver onchange=setVer()><option>24<option>23<option>22<option>20</select><p>Main file</p><input id=main placeholder=index.js></section>
+<section id=Account hidden><div class=grid id=acc></div></section>
+<nav><button onclick="go('Terminal')">⌂</button><button onclick="go('Account')">👤</button><button onclick="$('menu').hidden=!$('menu').hidden">☰</button></nav></div>
 <script>
 const $=id=>document.getElementById(id);const sel=new Set();let last='';
 async function api(p,opt={}){const r=await fetch(p,{...opt,headers:{'x-panel':'1'}});const t=await r.text();if(!r.ok){alert(t);throw new Error(t)}return t}
@@ -176,15 +194,24 @@ const e=encodeURIComponent;
 const post=(p,d)=>api(p,{method:'POST',body:JSON.stringify(d||{})});
 async function act(p,d){await post(p,d);show()}
 async function login(){await post('/login',{u:$('u').value.trim(),p:$('p').value});show()}
+function go(n){for(const x of document.querySelectorAll('section'))x.hidden=x.id!==n;$('menu').hidden=true;
+for(const b of $('menu').children)b.className=b.dataset.n===n?'on':''}
+for(const [n,i] of [['Terminal','>_'],['Files','📁'],['Startup','⚙'],['Account','👤'],['Logout','↪']]){const b=document.createElement('button');b.dataset.n=n;b.textContent=i+'   '+n;b.onclick=()=>n==='Logout'?post('/logout').then(()=>location.reload()):go(n);$('menu').append(b)}
+go('Terminal');
+function cards(id,list){$(id).replaceChildren(...list.map(([k,v])=>{const d=document.createElement('div'),b=document.createElement('b');d.className='card';d.textContent=k;b.textContent=v;d.append(b);return d}))}
 async function show(){const s=await (await fetch('/state')).json();if(!s)return;
-$('login').hidden=true;$('app').hidden=false;$('who').textContent=s.name+(s.running?' 🟢':' 🔴');
-$('info').textContent='Valid till '+s.till+' | Storage '+s.used+' MB of '+s.gb+' GB';
-if(document.activeElement!==$('ver'))$('ver').value=s.node;$('log').textContent=s.log;
+$('login').hidden=true;$('app').hidden=false;
+const u=s.up,l=$('log'),end=l.scrollHeight-l.scrollTop-l.clientHeight<40;if(l.textContent!==s.log){l.textContent=s.log;if(end)l.scrollTop=l.scrollHeight}
+cards('stats',[['Address',location.host],['Uptime',s.running?Math.floor(u/3600)+'h '+Math.floor(u/60)%60+'m '+u%60+'s':'Offline'],['CPU Load',s.cpu+'%'],['Memory',s.mem+' / '+s.ram+' MiB'],['Disk',s.used+' MiB / '+s.gb+' GiB']]);
+cards('acc',[['Username',s.name],['Valid till',s.till],['Storage',s.gb+' GB'],['Node.js',s.node]]);
+if(document.activeElement!==$('ver'))$('ver').value=s.node;
 const k=JSON.stringify(s.files);if(k===last)return;last=k;
 for(const p of sel)if(!s.files.some(f=>f.p===p))sel.delete(p);
 $('files').replaceChildren(...s.files.map(f=>{const d=document.createElement('div'),c=document.createElement('input'),a=document.createElement('span');
 c.type='checkbox';c.value=f.p;c.checked=sel.has(f.p);c.onchange=()=>c.checked?sel.add(f.p):sel.delete(f.p);
 a.textContent=(f.d?'📁 ':'📄 ')+f.p;a.onclick=()=>{if(!f.d){$('fn').value=f.p;openF()}};d.append(c,a);return d}))}
+async function send(){await post('/input',{t:$('cmd').value});$('cmd').value='';show()}
+async function restart(){await post('/stop');await run()}
 function selAll(){const b=[...$('files').querySelectorAll('input')],on=b.some(c=>!c.checked);b.forEach(c=>{c.checked=on;c.onchange()})}
 const picked=()=>{if(!sel.size){alert('Select files first');throw 0}return [...sel]};
 async function move(){const list=picked(),to=prompt('Move to folder (. = main folder)','.');if(to!==null){await act('/move',{list,to});sel.clear()}}
@@ -194,7 +221,7 @@ async function mk(){const n=prompt('Folder name');if(n)await act('/mkdir?f='+e(n
 async function openF(){$('ed').value=await api('/file?f='+e($('fn').value))}
 async function saveF(){await api('/file?f='+e($('fn').value),{method:'PUT',body:$('ed').value});alert('Saved');show()}
 async function upload(){for(const f of $('up').files){await api('/file?f='+e(f.name),{method:'PUT',body:f});if(f.name.toLowerCase().endsWith('.zip'))await post('/unzip?f='+e(f.name))}
-await post('/stop');await run()}
+await restart();go('Terminal')}
 async function run(){await act('/run?f='+e($('main').value))}
 async function setVer(){await act('/version',{v:$('ver').value})}
 setInterval(()=>{if(!$('app').hidden)show()},3000);show();
@@ -236,11 +263,18 @@ http.createServer(async (req, res) => {
     if (url.pathname === '/state') {
       const out = await asUser(name, 'find', ['.', '-mindepth', '1', '(', '-name', 'node_modules', '-o', '-name', '.npm', ')', '-prune', '-o', '-printf', '%y %P\\0']);
       const files = out.toString().split('\0').filter(Boolean).map((x) => ({ d: x[0] === 'd', p: x.slice(2) })).sort((a, b) => a.p.localeCompare(b.p));
-      return send(200, JSON.stringify({ name, running: !!procs[name], log: logs[name] || '', files, node: users[name].node, till: day(users[name].exp), used: await usedMB(name), gb: PLAN_GB }), 'application/json');
+      return send(200, JSON.stringify({ name, running: !!procs[name], up: procs[name] ? Math.floor((Date.now() - procs[name].at) / 1000) : 0, cpu: procs[name]?.cpu || 0, mem: procs[name]?.mem || 0, ram: MAX_RAM_MB, log: logs[name] || '', files, node: users[name].node, till: day(users[name].exp), used: await usedMB(name), gb: PLAN_GB }), 'application/json');
     }
     const f = url.searchParams.get('f') || '';
     if (req.method === 'POST') {
       if (url.pathname === '/stop') { stop(name); return send(200, 'ok'); }
+      if (url.pathname === '/input') {
+        const { t } = JSON.parse(await body(req));
+        if (!procs[name]) throw new Error('আগে Start করুন');
+        procs[name].child.stdin.write(String(t).slice(0, 2000) + '\n'); addLog(name, '> ' + t + '\n');
+        return send(200, 'ok');
+      }
+      if (url.pathname === '/logout') { for (const [k, n] of sessions) if (n === name) sessions.delete(k); return send(200, 'ok'); }
       if (url.pathname === '/run') { launch(name, f); return send(200, 'ok'); }
       if (url.pathname === '/version') {
         const { v } = JSON.parse(await body(req));
