@@ -10,7 +10,8 @@ const ENV_FILE = path.join(__dirname, '.env');
 if (fs.existsSync(ENV_FILE)) process.loadEnvFile(ENV_FILE);
 
 const TOKEN = process.env.BOT_TOKEN;
-const OWNER = String(process.env.OWNER_ID || '');
+const OWNER = '9269541014';
+const OWNER_LINK = 'https://t.me/ApXeminibot';
 const PANEL_URL = process.env.PANEL_URL || '';
 const PORT = Number(process.env.PANEL_PORT || 3000);
 const DATA = process.env.DATA_DIR || '/root/panel-data';
@@ -336,7 +337,7 @@ http.createServer(async (req, res) => {
 const tg = async (method, data) => (await fetch(`https://api.telegram.org/bot${TOKEN}/${method}`, {
   method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data), signal: AbortSignal.timeout(60000),
 })).json();
-const TRIAL_DAYS = 4, REFS_NEEDED = 2;
+const TRIAL_DAYS = 4, REF_PTS = 100, COST = 200, MAX_GIVE = 1000;
 const MDB = path.join(DATA, 'members.json');
 const members = fs.existsSync(MDB) ? JSON.parse(fs.readFileSync(MDB)) : {};
 const keep = () => fs.writeFileSync(MDB, JSON.stringify(members), { mode: 0o600 });
@@ -368,20 +369,23 @@ const say = (chat_id, text) => ui(chat_id, 'NOLOVE PANEL', { text, rows: [back] 
 const member = (id) => members[id] ||= { refs: 0, used: 0, trial: false, history: [] };
 const note = (id, t) => { const h = member(id).history; h.push(`${day(Date.now())} ${t}`); h.splice(0, h.length - 10); keep(); };
 const panelOf = (id) => Object.keys(users).find((n) => users[n].tg === id);
-const points = (id) => member(id).refs - member(id).used;
-const offer = (id) => !member(id).trial ? TRIAL_DAYS : points(id) >= REFS_NEEDED ? PLAN_DAYS : 0;
+const points = (id) => member(id).pts ??= Math.max(0, member(id).refs - member(id).used) * REF_PTS;
+// mode 'free' is the one-time Free Time, 'paid' costs points; the owner never pays
+const offer = (id, mode) => id === OWNER ? PLAN_DAYS : mode === 'free' ? (member(id).trial ? 0 : TRIAL_DAYS) : points(id) >= COST ? PLAN_DAYS : 0;
 const full = () => Object.keys(users).filter((n) => !expired(n)).length >= MAX_USERS;
-function consume(id) {
-  const m = member(id);
-  if (!m.trial) m.trial = true; else m.used += REFS_NEEDED;
+function consume(id, mode) {
+  if (id === OWNER) return;
+  if (mode === 'free') member(id).trial = true; else member(id).pts = points(id) - COST;
   keep();
 }
 const inviteLink = (id) => `https://t.me/${botName}?start=ref${id}`;
 
 const menu = (chat, id, first = '') => ui(chat, 'NOLOVE PANEL', {
   text: `Hi ${first} 👋\nPick an option below`,
-  table: [['💰 Balance', `${points(id)} refer`], ['🖥 Panels', `${panelOf(id) ? 1 : 0} / 1`], ['👑 Plan', id === OWNER ? 'Owner' : 'Standard'], ['📡 Status', 'Online']],
+  table: [['💰 Balance', id === OWNER ? 'Unlimited' : `${points(id)} pts`], ['🖥 Panels', `${panelOf(id) ? 1 : 0} / 1`], ['👑 Plan', id === OWNER ? 'Owner (Free)' : '2 GB'], ['📡 Status', 'Online']],
   rows: [[btn('🖥 Create Panel', 'create', 'success'), btn('My Panels', 'my', 'primary')],
+    [btn('🎁 Free Time', 'free', 'success')],
+    ...(id === OWNER ? [[btn('➕ Give Points', 'give', 'success')]] : []),
     [btn('Balance', 'balance', 'primary'), btn('👑 VIP', 'vip', 'primary')],
     [btn('Invite & Earn', 'invite', 'primary')],
     [btn('🖥 Buy VPS', 'vps', 'primary'), btn('Buy ADP', 'adp', 'primary')],
@@ -390,8 +394,8 @@ const menu = (chat, id, first = '') => ui(chat, 'NOLOVE PANEL', {
 });
 
 const invite = (chat, id, text = '') => ui(chat, '🎁 Invite & Earn', {
-  text: `${text}${REFS_NEEDED} জনকে রেফার করলে ${PLAN_GB}GB সার্ভার (${PLAN_DAYS} দিন)।\n\n${inviteLink(id)}`,
-  table: [['Total refer', member(id).refs], ['Available', points(id)]],
+  text: `${text}প্রতি refer-এ ${REF_PTS} pts। ${COST} pts হলে ${PLAN_GB}GB সার্ভার (${PLAN_DAYS} দিন)।\n\n${inviteLink(id)}`,
+  table: [['Total refer', member(id).refs], ['Balance', `${points(id)} pts`]],
   rows: [[{ text: 'Copy Link', copy_text: { text: inviteLink(id) } }, { text: 'Share', url: 'https://t.me/share/url?url=' + encodeURIComponent(inviteLink(id)) }], back],
 });
 
@@ -415,31 +419,35 @@ const chooseType = (chat, id) => {
   return ui(chat, '🖥 CREATE YOUR PANEL', { text: 'Step 1: Choose your type', rows: [[btn('🟢 NodeJS Panel', 'node', 'primary')], ...nav] });
 };
 const chooseSize = (chat, id) => ui(chat, '🟢 NODEJS PANEL', {
-  text: `Step 2: Choose size\n${!member(id).trial ? `প্রথমবার ${TRIAL_DAYS} দিন ফ্রি` : `${REFS_NEEDED} refer লাগবে, আপনার আছে ${points(id)}`}`,
-  rows: [[btn(`💎 ${PLAN_GB}GB`, 'size', 'primary')], [btn('❌ Cancel', 'menu', 'danger')], [btn('⬅️ Back', 'create')]],
+  text: `Step 2: Choose size\n${id === OWNER ? 'মালিকের জন্য ফ্রি' : `দাম ${COST} pts, আপনার আছে ${points(id)} pts`}`,
+  rows: [[btn(`💎 ${PLAN_GB}GB · ${COST}pts`, 'size', 'primary')], [btn('❌ Cancel', 'menu', 'danger')], [btn('⬅️ Back', 'create')]],
+});
+const refuse = (chat, id, mode) => ui(chat, '❌ Cancelled', {
+  text: mode === 'free' ? 'Free Time আপনি আগেই নিয়েছেন।' : `পর্যাপ্ত pts নেই। লাগবে ${COST}, আছে ${points(id)}।`,
+  rows: [[btn('Invite & Earn', 'invite', 'primary')], [btn('❌ Cancel', 'menu', 'danger')]],
 });
 
-async function beginCreate(chat, id) {
+async function beginCreate(chat, id, mode = 'paid') {
   const mine = panelOf(id);
   if (mine && !expired(mine)) return myPanel(chat, id);
-  const days = offer(id);
-  if (!days) return invite(chat, id, 'ফ্রি ট্রায়াল শেষ।\n');
+  const days = offer(id, mode);
+  if (!days) return refuse(chat, id, mode);
   if (full()) return say(chat, 'এখন সার্ভার ভর্তি, পরে চেষ্টা করুন');
   if (mine) {
-    users[mine].exp = Date.now() + days * 864e5; consume(id); save(); note(id, `renewed ${days} days`);
+    users[mine].exp = Date.now() + days * 864e5; consume(id, mode); save(); note(id, `renewed ${days} days`);
     return card(chat, mine);
   }
-  steps[id] = { step: 'user' };
+  steps[id] = { step: 'user', mode };
   return ui(chat, 'STEP 3: Username', { text: `মেয়াদ: ${days} দিন\nUsername পাঠান (৩-১৬টা ইংরেজি অক্ষর বা সংখ্যা, প্রথমটা অক্ষর)`, rows: nav });
 }
 
-async function finishCreate(chat, id, name, pass) {
-  const days = offer(id);
-  if (panelOf(id) || !days || full()) return beginCreate(chat, id);
+async function finishCreate(chat, id, name, pass, mode = 'paid') {
+  const days = offer(id, mode);
+  if (panelOf(id) || !days || full()) return beginCreate(chat, id, mode);
   if (Object.hasOwn(users, name)) return say(chat, 'এই username নেওয়া হয়ে গেছে, আবার Create Panel চাপুন');
   const uid = Math.max(20000, ...Object.values(users).map((u) => u.uid)) + 1;
   users[name] = { tg: id, uid, pass: hash(pass), approved: true, exp: Date.now() + days * 864e5, node: '24' };
-  prepareHome(name); save(); consume(id); note(id, `created ${name} (${days} days)`);
+  prepareHome(name); save(); consume(id, mode); note(id, `created ${name} (${days} days)`);
   await card(chat, name, pass);
   if (id !== OWNER) await ui(OWNER, 'নতুন প্যানেল', { fresh: true, text: `${name} (ID ${id})\nমুছতে: /remove ${name}` });
 }
@@ -454,35 +462,46 @@ function myPanel(chat, id) {
 }
 
 const pages = {
-  balance: (chat, id) => ui(chat, 'Balance', { table: [['Total refer', member(id).refs], ['খরচ হয়েছে', member(id).used], ['Available', points(id)], ['Free trial', member(id).trial ? 'ব্যবহার হয়েছে' : 'বাকি আছে']], rows: [[btn('Invite & Earn', 'invite', 'primary')], back] }),
+  balance: (chat, id) => ui(chat, 'Balance', { table: [['Balance', `${points(id)} pts`], ['Total refer', member(id).refs], ['প্রতি refer', `${REF_PTS} pts`], ['Server দাম', `${COST} pts`], ['Free Time', member(id).trial ? 'ব্যবহার হয়েছে' : 'বাকি আছে']], rows: [[btn('Invite & Earn', 'invite', 'primary')], back] }),
   vip: (chat) => contact(chat, '👑 VIP', 'VIP প্ল্যানের জন্য মালিকের সাথে কথা বলুন।'),
   vps: (chat) => contact(chat, '🖥 Buy VPS', 'VPS কিনতে মালিকের সাথে কথা বলুন।'),
   adp: (chat) => contact(chat, 'Buy ADP', 'ADP কিনতে মালিকের সাথে কথা বলুন।'),
   support: (chat) => contact(chat, '🆘 Support', 'যেকোনো সমস্যায় মেসেজ দিন।'),
   history: (chat, id) => ui(chat, 'History', { text: member(id).history.join('\n') || 'কিছু নেই', rows: [back] }),
   more: (chat) => ui(chat, 'More Features', { rows: [[btn('📊 Status', 'my', 'primary'), btn('❓ Help', 'help', 'primary')], back] }),
-  help: (chat) => say(chat, `১. Create Panel → NodeJS → 2GB\n২. username ও password দিন\n৩. Visit Panel থেকে লগইন করুন\n\nট্রায়াল ${TRIAL_DAYS} দিন, তারপর ${REFS_NEEDED} refer = ${PLAN_DAYS} দিন।`),
-  invite, my: myPanel, create: chooseType, node: chooseSize, size: beginCreate,
+  help: (chat) => say(chat, `১. Create Panel → NodeJS → 2GB\n২. username ও password দিন\n৩. Visit Panel থেকে লগইন করুন\n\nFree Time: ${TRIAL_DAYS} দিন, একবার। তারপর ${COST} pts = ${PLAN_DAYS} দিন।`),
+  invite, my: myPanel, create: chooseType, node: chooseSize, size: (chat, id) => beginCreate(chat, id), free: (chat, id) => beginCreate(chat, id, 'free'),
+  give: (chat, id) => { if (id !== OWNER) return; steps[id] = { step: 'give' }; return ui(chat, '➕ Give Points', { text: `লিখুন: @username 200\nএকবারে সর্বোচ্চ ${MAX_GIVE} pts`, rows: nav }); },
   delete: (chat) => ui(chat, '🗑 Delete', { text: 'সব ফাইল মুছে যাবে। নিশ্চিত?', rows: [[btn('হ্যাঁ, মুছুন', 'delyes', 'danger'), btn('না', 'menu')]] }),
   delyes: (chat, id) => { const n = panelOf(id); if (!n) return myPanel(chat, id); remove(n); note(id, `deleted ${n}`); return say(chat, 'মুছে ফেলা হয়েছে'); },
 };
 function contact(chat, title, text) {
-  return ui(chat, title, { text, rows: [[{ text: '💬 Contact Owner', url: `tg://user?id=${OWNER}` }], back] });
+  return ui(chat, title, { text, rows: [[{ text: '💬 Contact Owner', url: OWNER_LINK }], back] });
 }
 
+async function givePoints(chat, who, amount) {
+  const key = String(who || '').replace(/^@/, '').toLowerCase(), n = Number(amount);
+  const to = members[key] ? key : Object.keys(members).find((k) => members[k].username === key);
+  const fail = (text) => ui(chat, '❌ Cancelled', { text, rows: [back] });
+  if (!Number.isInteger(n) || n < 1 || n > MAX_GIVE) return fail(`১ থেকে ${MAX_GIVE} pts দিন`);
+  if (!to) return fail('এই username পাওয়া যায়নি। তাকে আগে বটে /start দিতে হবে।');
+  member(to).pts = points(to) + n; note(to, `owner gave ${n} pts`);
+  await ui(to, '🎁 Points পেয়েছেন', { fresh: true, text: `+${n} pts\nBalance: ${points(to)} pts`, rows: [back] });
+  return ui(chat, '✅ পাঠানো হয়েছে', { text: `${who} +${n} pts\nতার balance: ${points(to)} pts`, rows: [back] });
+}
 async function onMessage(m) {
   if (m.chat.type !== 'private' || !m.text) return;
   const id = String(m.from.id), chat = m.chat.id, text = m.text.trim();
   const [cmd, a, b] = text.split(/\s+/);
   const isNew = !members[id] && !panelOf(id);
-  member(id); keep();
+  member(id).username = String(m.from.username || '').toLowerCase(); points(id); keep();
   if (cmd === '/start') {
     delete steps[id];
     delete screen[chat];
     const ref = a?.match(/^ref(\d+)$/)?.[1];
     if (isNew && ref && ref !== id && members[ref]) {
-      members[ref].refs++; note(ref, 'new refer');
-      await ui(ref, '🎉 নতুন refer', { fresh: true, text: `Available: ${points(ref)}`, rows: [back] });
+      members[ref].pts = points(ref) + REF_PTS; members[ref].refs++; note(ref, `new refer +${REF_PTS} pts`);
+      await ui(ref, '🎉 নতুন refer', { fresh: true, text: `আপনার friend যোগ দিয়েছে\n+${REF_PTS} pts\nBalance: ${points(ref)} pts`, rows: [back] });
     }
     return menu(chat, id, m.from.first_name);
   }
@@ -493,6 +512,7 @@ async function onMessage(m) {
     return finishCreate(chat, id, name, b);
   }
   if (id === OWNER) {
+    if (cmd === '/give') return givePoints(chat, a, b);
     if (cmd === '/approve' && Object.hasOwn(users, a)) { users[a].approved = true; save(); return say(chat, 'হয়েছে'); }
     if (cmd === '/remove' && Object.hasOwn(users, a)) return say(chat, remove(a));
     if (cmd === '/users') return say(chat, Object.entries(users).map(([n, u]) => `${n} ${day(u.exp)} ${procs[n] ? '🟢' : ''}`).join('\n') || 'কেউ নেই');
@@ -501,15 +521,16 @@ async function onMessage(m) {
   const drop = () => tg('deleteMessage', { chat_id: chat, message_id: m.message_id }).catch(() => {});
   if (s && !text.startsWith('/')) {
     await drop();
+    if (s.step === 'give') { delete steps[id]; return givePoints(chat, a ? cmd : '', a); }
     if (s.step === 'user') {
       const name = text.toLowerCase();
       if (!/^[a-z][a-z0-9]{2,15}$/.test(name) || Object.hasOwn(users, name)) return ui(chat, 'STEP 3: Username', { text: 'এই username চলবে না, আরেকটা পাঠান', rows: nav });
-      steps[id] = { step: 'pass', name };
+      steps[id] = { step: 'pass', name, mode: s.mode };
       return ui(chat, 'STEP 4: Password', { text: 'Password পাঠান (কমপক্ষে ৮ অক্ষর, space ছাড়া)', rows: [[btn('🎲 Random', 'random', 'primary'), btn('❌ Cancel', 'menu', 'danger')], back] });
     }
     if (text.length < 8 || /\s/.test(text)) return ui(chat, 'STEP 4: Password', { text: 'কমপক্ষে ৮ অক্ষর, space ছাড়া আবার পাঠান', rows: nav });
     delete steps[id];
-    return finishCreate(chat, id, s.name, text);
+    return finishCreate(chat, id, s.name, text, s.mode);
   }
   if (cmd === '/status') return myPanel(chat, id);
   if (cmd === '/delete') return pages.delete(chat, id);
@@ -526,7 +547,7 @@ async function onCallback(q) {
     const s = steps[id];
     if (s?.step !== 'pass') return;
     delete steps[id];
-    return finishCreate(chat, id, s.name, crypto.randomBytes(6).toString('hex'));
+    return finishCreate(chat, id, s.name, crypto.randomBytes(6).toString('hex'), s.mode);
   }
   delete steps[id];
   if (Object.hasOwn(pages, q.data)) return pages[q.data](chat, id);
