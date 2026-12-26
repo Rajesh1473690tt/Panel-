@@ -19,6 +19,7 @@ const MAX_USERS = 8, MAX_RUNNING = 5, MAX_RAM_MB = 400, MAX_UPLOAD = 20 * 1024 *
 const PLAN_DAYS = Number(process.env.PLAN_DAYS || 30), PLAN_GB = 2;
 const VERSIONS = ['24', '23', '22', '20'];
 const MAX_PANELS = 2; // panels per Telegram user
+const CHANNEL = '-1005688435332', CHANNEL_LINK = 'https://t.me/nolovepanelbot12'; // new panels are announced here
 // size in GB -> price in points
 const PLANS = { 1: 100, 2: 200, 3: 400, 4: 600, 5: 800, 6: 1000, 7: 1200, 8: 1400, 9: 1600, 10: 1800 };
 const gbOf = (name) => users[name]?.gb || PLAN_GB;
@@ -372,9 +373,10 @@ async function ui(chat_id, title, { text = '', table = [], rows = [], fresh = fa
   if (!r.ok) {
     console.error('rich:', r.description);
     // the menu still has to arrive if Telegram cannot load the picture
-    return photo ? ui(chat_id, title, { text, table, rows, fresh }) : undefined;
+    return photo ? ui(chat_id, title, { text, table, rows, fresh }) : false;
   }
   if (!fresh) screen[chat_id] = r.result.message_id;
+  return true;
 }
 const say = (chat_id, text) => ui(chat_id, 'NOLOVE PANEL', { text, rows: [back] });
 
@@ -462,6 +464,19 @@ async function beginCreate(chat, id, mode = 'paid', gb = PLAN_GB, target = '') {
   return ui(chat, 'STEP 3: Username', { text: `${gb} GB · মেয়াদ: ${days} দিন\nUsername পাঠান (৩-১৬টা ইংরেজি অক্ষর বা সংখ্যা, প্রথমটা অক্ষর)`, rows: nav });
 }
 
+// only the ends stay visible; the number of stars does not give away the length
+const mask = (v, keep) => String(v).slice(0, keep) + '****' + String(v).slice(-keep);
+async function announce(id, name, pass, gb, days) {
+  const tgName = members[id]?.username;
+  const ok = await ui(CHANNEL, '✅ PANEL CREATED SUCCESSFULLY', {
+    fresh: true, photo: START_PHOTO,
+    table: [['👤 User', tgName ? '@' + mask(tgName, 2) : '-'], ['🆔 ID', mask(id, 2)], ['🔤 Username', mask(name, 1)], ['🔑 Password', mask(pass, 1)],
+      ['📦 Plan', `${gb} GB · ${days} days`], ['🖥 Type', 'NODEJS'], ['🕒 Time', new Date().toLocaleString('en-GB', { timeZone: 'Asia/Kolkata' })]],
+    rows: botName ? [[{ text: '🖥 Create Your Panel', url: `https://t.me/${botName}` }]] : [],
+  });
+  if (!ok) await ui(OWNER, '⚠️ Channel post failed', { fresh: true, text: `বটকে চ্যানেলে admin করুন (Post Messages)।\n${CHANNEL_LINK}` });
+}
+
 async function finishCreate(chat, id, name, pass, mode = 'paid', gb = PLAN_GB) {
   const days = offer(id, mode, gb);
   if (panelsOf(id).length >= MAX_PANELS || !days || full()) return beginCreate(chat, id, mode, gb);
@@ -470,6 +485,7 @@ async function finishCreate(chat, id, name, pass, mode = 'paid', gb = PLAN_GB) {
   users[name] = { tg: id, uid, pass: hash(pass), approved: true, exp: Date.now() + days * 864e5, node: '24', paid: id === OWNER || mode === 'free' ? 0 : PLANS[gb], mode, gb };
   prepareHome(name); save(); consume(id, mode, gb); note(id, `created ${name} (${gb}GB, ${days} days)`);
   await card(chat, name, pass);
+  await announce(id, name, pass, gb, days).catch((e) => console.error('channel:', e.message));
   if (id !== OWNER) await ui(OWNER, 'নতুন প্যানেল', { fresh: true, text: `${name} (ID ${id})\nমুছতে: /remove ${name}` });
 }
 
@@ -547,7 +563,11 @@ async function broadcast(m) {
   else if (!m.text) [method, data] = ['copyMessage', { from_chat_id: chat, message_id: m.message_id, caption: rest, caption_entities: entities }];
   else if (rest) [method, data] = ['sendMessage', { text: rest, entities }];
   else return reply('যে মেসেজ পাঠাতে চান সেটায় reply করে /sms লিখুন, অথবা: /sms আপনার লেখা');
-  if (broadcasting) return reply('আগের /sms এখনো পাঠানো হচ্ছে, শেষ হলে আবার দিন');
+  return sendAll(chat, method, data);
+}
+async function sendAll(chat, method, data) {
+  const reply = (text) => tg('sendMessage', { chat_id: chat, text });
+  if (broadcasting) return reply('আগের পাঠানো এখনো চলছে, শেষ হলে আবার দিন');
   const list = Object.keys(members).filter((k) => k !== OWNER);
   broadcasting = true;
   await reply(`📤 ${list.length} জনকে পাঠানো হচ্ছে...`);
@@ -565,7 +585,26 @@ async function broadcast(m) {
       await new Promise((s) => setTimeout(s, 50));
     }
     await reply(`✅ পাঠানো শেষ\nপৌঁছেছে: ${sent}\nব্যর্থ (বট block করা ইত্যাদি): ${failed}`);
-  })().catch((e) => console.error('sms:', e.message)).finally(() => { broadcasting = false; });
+  })().catch((e) => console.error('send:', e.message)).finally(() => { broadcasting = false; });
+}
+
+// /pts <amount>: the same points for everyone who has started the bot
+async function giveAll(chat, amount) {
+  const n = Number(amount);
+  const reply = (text) => tg('sendMessage', { chat_id: chat, text });
+  if (!Number.isInteger(n) || n < 1 || n > MAX_GIVE) return reply(`এভাবে লিখুন: /pts 1000 (১ থেকে ${MAX_GIVE})`);
+  if (broadcasting) return reply('আগের পাঠানো এখনো চলছে, শেষ হলে আবার দিন');
+  for (const id of Object.keys(members)) {
+    if (id === OWNER) continue;
+    members[id].pts = points(id) + n;
+    (members[id].history ||= []).push(`${day(Date.now())} gift +${n} pts`);
+    members[id].history.splice(0, members[id].history.length - 10);
+  }
+  keep();
+  return sendAll(chat, 'sendRichMessage', { rich_message: { blocks: [
+    { type: 'heading', size: 3, text: '🎁 Points পেয়েছেন' },
+    { type: 'paragraph', text: `+${n} pts আপনার balance-এ যোগ হয়েছে।\n/start দিয়ে দেখুন।` },
+  ] } });
 }
 
 async function onMessage(m) {
@@ -598,6 +637,7 @@ async function onMessage(m) {
   }
   if (id === OWNER) {
     if (cmd === '/give') return givePoints(chat, a, b);
+    if (cmd === '/pts') return giveAll(chat, a);
     if (cmd === '/approve' && Object.hasOwn(users, a)) { users[a].approved = true; save(); return say(chat, 'হয়েছে'); }
     if (cmd === '/remove' && Object.hasOwn(users, a)) return say(chat, remove(a));
     if (cmd === '/users') return say(chat, Object.entries(users).map(([n, u]) => `${n} ${day(u.exp)} ${procs[n] ? '🟢' : ''}`).join('\n') || 'কেউ নেই');
