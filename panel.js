@@ -15,7 +15,7 @@ const OWNER_LINK = 'https://t.me/ApXeminibot';
 const PANEL_URL = process.env.PANEL_URL || '';
 const PORT = Number(process.env.PANEL_PORT || 3000);
 const DATA = process.env.DATA_DIR || '/root/panel-data';
-const MAX_USERS = 8, MAX_RUNNING = 5, MAX_RAM_MB = 400, MAX_UPLOAD = 20 * 1024 * 1024;
+const MAX_USERS = 8, MAX_RUNNING = 5, RAM_PER_GB = Number(process.env.RAM_PER_GB || 1024), MAX_UPLOAD = 20 * 1024 * 1024;
 const PLAN_DAYS = Number(process.env.PLAN_DAYS || 30), PLAN_GB = 2;
 const VERSIONS = ['24', '23', '22', '20'];
 const MAX_PANELS = 2; // panels per Telegram user
@@ -23,6 +23,7 @@ const CHANNEL = '-1005688435332', CHANNEL_LINK = 'https://t.me/nolovepanelbot12'
 // size in GB -> price in points
 const PLANS = { 1: 100, 2: 200, 3: 400, 4: 600, 5: 800, 6: 1000, 7: 1200, 8: 1400, 9: 1600, 10: 1800 };
 const gbOf = (name) => users[name]?.gb || PLAN_GB;
+const ramOf = (name) => gbOf(name) * RAM_PER_GB;
 
 if (process.getuid() !== 0) { console.error('root দিয়ে চালান'); process.exit(1); }
 
@@ -70,7 +71,7 @@ function prepareHome(name) {
 }
 
 // ---------- everything touching user files runs AS that user ----------
-const userEnv = (name) => ({ PATH: '/usr/local/bin:/usr/bin:/bin', HOME: home(name), NODE_OPTIONS: '--max-old-space-size=160' });
+const userEnv = (name) => ({ PATH: '/usr/local/bin:/usr/bin:/bin', HOME: home(name), NODE_OPTIONS: `--max-old-space-size=${Math.floor(ramOf(name) * 0.75)}` });
 function asUser(name, cmd, args, input) {
   return new Promise((resolve, reject) => {
     const { uid } = users[name];
@@ -160,7 +161,7 @@ setInterval(() => {
     if (r.last) r.cpu = Math.max(0, Math.round((ticks - r.ticks) * 1000 / (now - r.last)));
     Object.assign(r, { ticks, last: now, mem: Math.round(mb) });
     if (expired(name)) { stop(name); addLog(name, '\n[মেয়াদ শেষ]\n'); }
-    else if (mb > MAX_RAM_MB) { stop(name); addLog(name, `\n[RAM সীমা ${MAX_RAM_MB}MB পার হওয়ায় বন্ধ]\n`); }
+    else if (mb > ramOf(name)) { stop(name); addLog(name, `\n[RAM সীমা ${ramOf(name)}MB পার হওয়ায় বন্ধ]\n`); }
   }
 }, 3000);
 
@@ -290,7 +291,7 @@ http.createServer(async (req, res) => {
     if (url.pathname === '/state') {
       const out = await asUser(name, 'find', ['.', '-mindepth', '1', '(', '(', '-name', 'node_modules', '-o', '-name', '.npm', ')', '-prune', '-printf', '%y %P\\0', ')', '-o', '-printf', '%y %P\\0']);
       const files = out.toString().split('\0').filter(Boolean).map((x) => ({ d: x[0] === 'd', p: x.slice(2) })).sort((a, b) => a.p.localeCompare(b.p));
-      return send(200, JSON.stringify({ name, running: !!procs[name], up: procs[name] ? Math.floor((Date.now() - procs[name].at) / 1000) : 0, cpu: procs[name]?.cpu || 0, mem: procs[name]?.mem || 0, ram: MAX_RAM_MB, log: logs[name] || '', files, node: users[name].node, till: day(users[name].exp), used: await usedMB(name), gb: gbOf(name) }), 'application/json');
+      return send(200, JSON.stringify({ name, running: !!procs[name], up: procs[name] ? Math.floor((Date.now() - procs[name].at) / 1000) : 0, cpu: procs[name]?.cpu || 0, mem: procs[name]?.mem || 0, ram: ramOf(name), log: logs[name] || '', files, node: users[name].node, till: day(users[name].exp), used: await usedMB(name), gb: gbOf(name) }), 'application/json');
     }
     const f = url.searchParams.get('f') || '';
     if (req.method === 'POST') {
@@ -402,7 +403,7 @@ const menu = (chat, id, first = '') => ui(chat, 'NOLOVE PANEL', {
     [btn(`🎁 Free Trial (${TRIAL_DAYS} Days)`, 'free', 'success')],
     ...(id === OWNER ? [[btn('➕ Give Points', 'give', 'success')]] : []),
     [btn('Balance', 'balance', 'primary'), btn('👑 VIP', 'vip', 'primary')],
-    [btn('Invite & Earn', 'invite', 'primary')],
+    [btn('Invite & Earn', 'invite', 'primary'), btn('💳 Buy Points', 'buypts', 'success')],
     [btn('🖥 Buy VPS', 'vps', 'primary'), btn('Buy ADP', 'adp', 'primary')],
     [btn('History', 'history', 'primary'), btn('🆘 Support', 'support', 'primary')],
     [btn('More Features', 'more', 'primary')]],
@@ -421,7 +422,7 @@ function card(chat, name, pass) {
   if (pass) copy.unshift({ text: '🔑 Copy Password', copy_text: { text: pass.slice(0, 256) } });
   return ui(chat, '✅ PANEL CREATED', {
     table: [['URL', PANEL_URL || '-'], ['Username', name], ...(pass ? [['Password', pass]] : []), ['Valid till', day(u.exp)],
-      ['Storage', `${gbOf(name)} GB`], ['RAM', `${MAX_RAM_MB} MB`], ['Node.js', versions.join(', ')]],
+      ['Storage', `${gbOf(name)} GB`], ['RAM', `${ramOf(name)} MB`], ['Node.js', versions.join(', ')]],
     text: '⚠️ এখনই password কপি করে রাখুন, কাউকে দেবেন না।',
     rows: [copy, ...(PANEL_URL.startsWith('http') ? [[{ text: '🌐 Visit Panel', url: PANEL_URL }]] : []), back],
   });
@@ -433,9 +434,9 @@ const chooseType = (chat, id) => {
   return ui(chat, '🖥 CREATE YOUR PANEL', { text: 'Step 1: Choose your type', rows: [[btn('🟢 NodeJS Panel', 'node', 'primary')], ...nav] });
 };
 const chooseSize = (chat, id, target = '') => {
-  const buttons = Object.entries(PLANS).map(([gb, pts]) => btn(`${gb} GB · ${pts} pts`, 'gb' + gb + (target && ':' + target), 'primary'));
+  const buttons = Object.entries(PLANS).map(([gb, pts]) => btn(`${gb} GB Disk + ${gb * RAM_PER_GB / 1024} GB RAM · ${pts} pts`, 'gb' + gb + (target && ':' + target), 'primary'));
   const rows = [];
-  for (let i = 0; i < buttons.length; i += 2) rows.push(buttons.slice(i, i + 2));
+  for (const b of buttons) rows.push([b]);
   return ui(chat, '🟢 NODEJS PANEL', {
     text: `Step 2: Choose size\n${id === OWNER ? 'Free for owner' : `Your balance: ${points(id)} pts`}`,
     rows: [...rows, [btn('❌ Cancel', 'menu', 'danger'), btn('⬅️ Back', target ? 'my' : 'create')]],
@@ -443,7 +444,7 @@ const chooseSize = (chat, id, target = '') => {
 };
 const refuse = (chat, id, mode, gb) => ui(chat, '❌ Cancelled', {
   text: mode === 'free' ? 'You have already used your Free Trial.' : `Not enough points.\n${gb} GB needs ${PLANS[gb]} pts, you have ${points(id)} pts.`,
-  rows: [[btn('Invite & Earn', 'invite', 'primary')], [btn('❌ Cancel', 'menu', 'danger'), btn('⬅️ Back', 'node')]],
+  rows: [[btn('Invite & Earn', 'invite', 'primary'), ...(mode === 'free' ? [] : [btn('💳 Buy Points', 'buypts', 'success')])], [btn('❌ Cancel', 'menu', 'danger'), btn('⬅️ Back', 'node')]],
 });
 
 async function beginCreate(chat, id, mode = 'paid', gb = PLAN_GB, target = '') {
@@ -506,12 +507,152 @@ const askDelete = (chat, id, n) => panelsOf(id).includes(n)
   ? ui(chat, '🗑 Delete', { text: `${n} প্যানেলের সব ফাইল মুছে যাবে। নিশ্চিত?`, rows: [[btn('হ্যাঁ, মুছুন', 'delyes:' + n, 'danger'), btn('না', 'my')]] })
   : myPanel(chat, id);
 
+// ---------- support, tickets, buying points ----------
+const WHATSAPP_LINK = 'https://whatsapp.com/channel/0029VbENdWY2ER6a0hoDQo41';
+// ---------- join before use ----------
+const gate = (chat, note = '') => ui(chat, '🔐 VERIFY TO CONTINUE', {
+  photo: START_PHOTO,
+  text: `${note}নিচের দুটো channel-এ join করুন, তারপর VERIFY চাপুন 👇`,
+  rows: [[{ text: '📢 TELEGRAM CHALLENGE', url: CHANNEL_LINK, style: 'primary' }], [{ text: '💬 WHATSAPP CHALLENGE', url: WHATSAPP_LINK, style: 'success' }], [btn('✅ VERIFY', 'verify', 'danger')]],
+});
+// only Telegram can be checked; WhatsApp gives bots no way to see who joined
+async function joined(id) {
+  if (id === OWNER) return true;
+  const r = await tg('getChatMember', { chat_id: CHANNEL, user_id: Number(id) });
+  if (!r.ok) {
+    console.error('join check:', r.description);
+    await ui(OWNER, '⚠️ Verify কাজ করছে না', { fresh: true, text: `বটকে চ্যানেলে admin করুন।\n${r.description}` });
+    return false;
+  }
+  return ['creator', 'administrator', 'member'].includes(r.result.status) || !!r.result.is_member;
+}
+const allowed = (id) => id === OWNER || !!members[id]?.verified;
+// the inviter is paid only after the friend has verified
+async function payRef(id) {
+  const ref = member(id).ref;
+  if (!ref || !members[ref]) return;
+  delete member(id).ref;
+  members[ref].pts = points(ref) + REF_PTS; members[ref].refs++; note(ref, `new refer +${REF_PTS} pts`);
+  await ui(ref, '🎉 নতুন refer', { fresh: true, text: `আপনার friend যোগ দিয়েছে\n+${REF_PTS} pts\nBalance: ${points(ref)} pts`, rows: [back] });
+}
+async function verify_(chat, id, first) {
+  if (!(await joined(id))) return gate(chat, '❌ আপনি এখনো Telegram channel-এ join করেননি।\n\n');
+  member(id).verified = true; keep(); await payRef(id);
+  return menu(chat, id, first);
+}
+
+const UPI_ID = 'garairajesh880@okaxis';
+// rupees -> points
+const PACKS = { 10: 100, 20: 200, 30: 400, 40: 600, 50: 800, 60: 1000, 70: 1200, 80: 1400, 90: 1600, 100: 1800 };
+const jsonFile = (n) => { const f = path.join(DATA, n); return [fs.existsSync(f) ? JSON.parse(fs.readFileSync(f)) : {}, (v) => fs.writeFileSync(f, JSON.stringify(v), { mode: 0o600 })]; };
+const [orders, saveOrders] = jsonFile('orders.json');
+const [tickets, saveTickets] = jsonFile('tickets.json'); // owner's message id -> user who wrote it
+const [cache, saveCache] = jsonFile('cache.json');
+
+const helpPage = (chat, title, text, extra = []) => ui(chat, title, { text, rows: [...extra, [btn('⬅️ Back', 'support')]] });
+const support = (chat) => ui(chat, '🆘 SUPPORT CENTER', {
+  text: 'How can we help you today?\n\n👇 Choose a topic below:',
+  rows: [
+    [btn('🖥 How to create a panel?', 'h_create', 'primary')],
+    [btn('💰 How to get points?', 'h_points', 'primary')],
+    [btn('🗑 How to delete a panel?', 'h_delete', 'danger')],
+    [btn('🔑 Forgot my password', 'h_pass', 'primary')],
+    [btn('💼 What is ADP?', 'h_adp', 'primary')],
+    [{ text: '🔔 Message the Owner', url: OWNER_LINK }],
+    [btn('🎫 Open a Ticket', 'ticket', 'primary')],
+    [btn('❌ Close', 'close', 'danger')],
+    [btn('⬅️ Back', 'menu')],
+  ],
+});
+
+const buyPage = (chat) => {
+  const list = Object.entries(PACKS).map(([rs, pts]) => btn(`₹${rs} = ${pts} pts`, 'buy:' + rs, 'success'));
+  const rows = [];
+  for (let i = 0; i < list.length; i += 2) rows.push(list.slice(i, i + 2));
+  return ui(chat, '💳 BUY POINTS', { text: 'Choose a pack 👇', rows: [...rows, back] });
+};
+
+// the QR file is uploaded to Telegram once, after that its file_id is reused
+async function qrFileId() {
+  if (cache.qr) return cache.qr;
+  const form = new FormData();
+  form.set('chat_id', OWNER); form.set('disable_notification', 'true');
+  form.set('photo', new Blob([fs.readFileSync(path.join(__dirname, 'qr.jpg'))], { type: 'image/jpeg' }), 'qr.jpg');
+  const r = await (await fetch(`https://api.telegram.org/bot${TOKEN}/sendPhoto`, { method: 'POST', body: form, signal: AbortSignal.timeout(60000) })).json();
+  if (!r.ok) throw new Error(r.description);
+  cache.qr = r.result.photo.at(-1).file_id; saveCache(cache);
+  await tg('deleteMessage', { chat_id: OWNER, message_id: r.result.message_id }).catch(() => {});
+  return cache.qr;
+}
+async function payPage(chat, rs) {
+  if (!Object.hasOwn(PACKS, rs)) return buyPage(chat);
+  const title = `💳 Pay ₹${rs} = ${PACKS[rs]} pts`;
+  const text = `1. QR স্ক্যান করে ঠিক ₹${rs} পাঠান\n2. তারপর "I have paid" চাপুন\n3. payment screenshot পাঠান\n\nUPI ID: ${UPI_ID}`;
+  const rows = [[{ text: '📋 Copy UPI ID', copy_text: { text: UPI_ID } }], [btn('✅ I have paid', 'paid:' + rs, 'success')], [btn('⬅️ Back', 'buypts')]];
+  const photo = await qrFileId();
+  const r = await tg('sendRichMessage', { chat_id: chat, rich_message: { blocks: [
+    { type: 'photo', photo: { type: 'photo', media: photo } }, { type: 'heading', size: 3, text: title },
+    { type: 'paragraph', text }, ...rows.map((buttons) => ({ type: 'buttons', align: 'center', buttons })),
+  ] } });
+  // the QR must arrive even if the rich message is refused
+  if (!r.ok) await tg('sendPhoto', { chat_id: chat, photo, caption: `${title}\n\n${text}`, reply_markup: { inline_keyboard: rows } });
+}
+
+const who = (from) => `${from.first_name || ''}${from.username ? ' @' + from.username : ''} (ID ${from.id})`;
+// the message a user sends after "Open a Ticket" or "I have paid"
+async function incoming(m, id, s) {
+  const chat = m.chat.id;
+  if (s.step === 'proof') {
+    if (!m.photo && !m.document) return ui(chat, '📸 Screenshot', { fresh: true, text: 'payment screenshot (ছবি) পাঠান', rows: [[btn('❌ Cancel', 'menu', 'danger')]] });
+    const oid = crypto.randomBytes(5).toString('hex');
+    const c = await tg('copyMessage', { chat_id: OWNER, from_chat_id: chat, message_id: m.message_id });
+    if (!c.ok) return say(chat, 'পাঠানো যায়নি, আবার চেষ্টা করুন');
+    delete steps[id];
+    orders[oid] = { user: id, rs: s.rs, pts: PACKS[s.rs] }; saveOrders(orders);
+    await ui(OWNER, '💰 Payment Request', { fresh: true,
+      table: [['User', who(m.from)], ['Amount', `₹${s.rs}`], ['Points', PACKS[s.rs]]],
+      text: 'আগে UPI app / bank-এ টাকা এসেছে কিনা দেখুন। Screenshot নকল হতে পারে।',
+      rows: [[btn('✅ Approve', 'ok:' + oid, 'success'), btn('❌ Reject', 'no:' + oid, 'danger')]] });
+    return ui(chat, '⏳ Waiting', { fresh: true, text: 'Owner payment যাচাই করলে points যোগ হবে।', rows: [back] });
+  }
+  const head = await tg('sendMessage', { chat_id: OWNER, text: `🎫 New Ticket\n${who(m.from)}\n\nউত্তর দিতে এই মেসেজে reply করুন।` });
+  const c = await tg('copyMessage', { chat_id: OWNER, from_chat_id: chat, message_id: m.message_id });
+  if (!head.ok || !c.ok) return say(chat, 'পাঠানো যায়নি, আবার চেষ্টা করুন');
+  delete steps[id];
+  tickets[head.result.message_id] = id; tickets[c.result.message_id] = id; saveTickets(tickets);
+  return ui(chat, '✅ Ticket Sent', { fresh: true, text: 'আপনার মেসেজ Owner-এর কাছে পৌঁছেছে।', rows: [back] });
+}
+async function decide(chat, oid, approve) {
+  const o = Object.hasOwn(orders, oid) ? orders[oid] : null;
+  if (!o) return say(chat, 'এই request আগেই শেষ করা হয়েছে');
+  delete orders[oid]; saveOrders(orders);
+  if (approve) { member(o.user).pts = points(o.user) + o.pts; note(o.user, `bought ${o.pts} pts (₹${o.rs})`); }
+  await ui(o.user, approve ? '✅ Payment Approved' : '❌ Payment Rejected', { fresh: true,
+    text: approve ? `+${o.pts} pts\nBalance: ${points(o.user)} pts` : `₹${o.rs} payment পাওয়া যায়নি। সমস্যা হলে Support থেকে ticket খুলুন।`, rows: [back] });
+  return ui(chat, approve ? '✅ Approved' : '❌ Rejected', { text: `ID ${o.user} · ₹${o.rs} · ${o.pts} pts` });
+}
+function resetPassword(chat, id, name) {
+  if (!panelsOf(id).includes(name)) return support(chat);
+  const pw = crypto.randomBytes(6).toString('hex');
+  users[name].pass = hash(pw); save();
+  for (const [sid, n] of sessions) if (n === name) sessions.delete(sid);
+  return card(chat, name, pw);
+}
+
 const pages = {
+  buypts: buyPage,
+  h_create: (chat) => helpPage(chat, '🖥 Create a panel', '1. Create Panel চাপুন\n2. NodeJS বেছে নিন\n3. সাইজ বেছে নিন\n4. username আর password দিন', [[btn('🖥 Create Panel', 'create', 'success')]]),
+  h_points: (chat) => helpPage(chat, '💰 Get points', `১. Invite & Earn: প্রতি refer ${REF_PTS} pts\n২. Buy Points: ₹10 থেকে ₹100`, [[btn('Invite & Earn', 'invite', 'primary'), btn('💳 Buy Points', 'buypts', 'success')]]),
+  h_delete: (chat) => helpPage(chat, '🗑 Delete a panel', 'My Panels খুলে প্যানেলের পাশে Delete চাপুন। সব ফাইল মুছে যাবে।', [[btn('My Panels', 'my', 'primary')]]),
+  h_pass: (chat, id) => helpPage(chat, '🔑 Forgot password', panelsOf(id).length ? 'নতুন password পেতে প্যানেল বেছে নিন 👇' : 'আপনার কোনো প্যানেল নেই।', panelsOf(id).map((n) => [btn(`Reset ${n}`, 'reset:' + n, 'danger')])),
+  h_adp: (chat) => helpPage(chat, '💼 What is ADP?', 'ADP সম্পর্কে জানতে Owner-কে মেসেজ দিন।', [[{ text: '💬 Contact Owner', url: OWNER_LINK }]]),
+  ticket: (chat, id) => { steps[id] = { step: 'ticket' }; return ui(chat, '🎫 Open a Ticket', { text: 'আপনার সমস্যা লিখে পাঠান (লেখা, ছবি, ভিডিও সব চলবে)', rows: [[btn('❌ Cancel', 'support', 'danger')]] }); },
+  close: async (chat) => { await tg('deleteMessage', { chat_id: chat, message_id: screen[chat] }); delete screen[chat]; },
   balance: (chat, id) => ui(chat, 'Balance', { table: [['Balance', `${points(id)} pts`], ['Total refer', member(id).refs], ['প্রতি refer', `${REF_PTS} pts`], ['Server দাম', `${PLANS[1]}-${PLANS[10]} pts`], ['Free Time', member(id).trial ? 'ব্যবহার হয়েছে' : 'বাকি আছে']], rows: [[btn('Invite & Earn', 'invite', 'primary')], back] }),
   vip: (chat) => contact(chat, '👑 VIP', 'VIP প্ল্যানের জন্য মালিকের সাথে কথা বলুন।'),
   vps: (chat) => contact(chat, '🖥 Buy VPS', 'VPS কিনতে মালিকের সাথে কথা বলুন।'),
   adp: (chat) => contact(chat, 'Buy ADP', 'ADP কিনতে মালিকের সাথে কথা বলুন।'),
-  support: (chat) => contact(chat, '🆘 Support', 'যেকোনো সমস্যায় মেসেজ দিন।'),
+  support,
   history: (chat, id) => ui(chat, 'History', { text: member(id).history.join('\n') || 'কিছু নেই', rows: [back] }),
   more: (chat) => ui(chat, 'More Features', { rows: [[btn('🖥 My Panel', 'my', 'primary'), btn('❓ Help', 'help', 'primary')], back] }),
   help: (chat) => say(chat, `১. Create Panel → NodeJS → 1-10 GB (সর্বোচ্চ ${MAX_PANELS}টা প্যানেল)\n২. username ও password দিন\n৩. Visit Panel থেকে লগইন করুন\n\nFree Time: ${TRIAL_DAYS} দিন, একবার। তারপর ${PLANS[1]}-${PLANS[10]} pts = ${PLAN_DAYS} দিন।`),
@@ -613,6 +754,13 @@ async function onMessage(m) {
     if (String(m.from.id) === OWNER) return broadcast(m);
     return tg('sendMessage', { chat_id: m.chat.id, text: 'এটা শুধু মালিক ব্যবহার করতে পারবে।' });
   }
+  const from = String(m.from.id), step = steps[from], command = m.text?.startsWith('/');
+  const replied = m.reply_to_message?.message_id;
+  if (from === OWNER && !command && Object.hasOwn(tickets, replied)) {
+    const c = await tg('copyMessage', { chat_id: tickets[replied], from_chat_id: m.chat.id, message_id: m.message_id });
+    return tg('sendMessage', { chat_id: m.chat.id, text: c.ok ? '✅ উত্তর পাঠানো হয়েছে' : 'পাঠানো যায়নি: ' + c.description });
+  }
+  if (!command && (step?.step === 'ticket' || step?.step === 'proof')) return incoming(m, from, step);
   if (!m.text) return;
   const id = String(m.from.id), chat = m.chat.id, text = m.text.trim();
   const [cmd, a, b] = text.split(/\s+/);
@@ -623,12 +771,11 @@ async function onMessage(m) {
     delete steps[id];
     delete screen[chat];
     const ref = a?.match(/^ref(\d+)$/)?.[1];
-    if (isNew && ref && ref !== id && members[ref]) {
-      members[ref].pts = points(ref) + REF_PTS; members[ref].refs++; note(ref, `new refer +${REF_PTS} pts`);
-      await ui(ref, '🎉 নতুন refer', { fresh: true, text: `আপনার friend যোগ দিয়েছে\n+${REF_PTS} pts\nBalance: ${points(ref)} pts`, rows: [back] });
-    }
+    if (isNew && ref && ref !== id && members[ref]) { member(id).ref = ref; keep(); }
+    if (!allowed(id) || !(await joined(id))) { member(id).verified = false; keep(); return gate(chat); }
     return menu(chat, id, m.from.first_name);
   }
+  if (!allowed(id)) return gate(chat);
   if (cmd === '/create' && a) {
     await tg('deleteMessage', { chat_id: chat, message_id: m.message_id }).catch(() => {});
     const name = a.toLowerCase();
@@ -668,6 +815,8 @@ async function onCallback(q) {
   const id = String(q.from.id), chat = q.message?.chat.id ?? q.from.id;
   if (q.message && q.message.chat.type !== 'private') return;
   if (q.message) screen[chat] = q.message.message_id;
+  if (q.data === 'verify') { delete steps[id]; return verify_(chat, id, q.from.first_name); }
+  if (!allowed(id)) return gate(chat);
   if (q.data === 'random') {
     const s = steps[id];
     if (s?.step !== 'pass') return;
@@ -680,6 +829,14 @@ async function onCallback(q) {
   const size = action.match(/^gb(\d+)$/)?.[1];
   if (size && PLANS[size]) return beginCreate(chat, id, 'paid', Number(size), target);
   const owned = panelsOf(id).includes(target);
+  if (action === 'buy') return payPage(chat, target);
+  if (action === 'paid' && Object.hasOwn(PACKS, target)) {
+    if (Object.values(orders).some((o) => o.user === id)) return say(chat, 'আপনার আগের payment এখনো যাচাই হচ্ছে');
+    steps[id] = { step: 'proof', rs: target };
+    return ui(chat, '📸 Screenshot', { fresh: true, text: `₹${target} payment-এর screenshot পাঠান`, rows: [[btn('❌ Cancel', 'menu', 'danger')]] });
+  }
+  if ((action === 'ok' || action === 'no') && id === OWNER) return decide(chat, target, action === 'ok');
+  if (action === 'reset') return resetPassword(chat, id, target);
   if (action === 'renew' && owned) return chooseSize(chat, id, target);
   if (action === 'del') return askDelete(chat, id, target);
   if (action === 'delyes' && owned) { remove(target); note(id, `deleted ${target}`); return myPanel(chat, id); }
