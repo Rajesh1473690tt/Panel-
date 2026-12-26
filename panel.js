@@ -15,7 +15,7 @@ const PANEL_URL = process.env.PANEL_URL || '';
 const PORT = Number(process.env.PANEL_PORT || 3000);
 const DATA = process.env.DATA_DIR || '/root/panel-data';
 const MAX_USERS = 8, MAX_RUNNING = 5, MAX_RAM_MB = 400, MAX_UPLOAD = 20 * 1024 * 1024;
-const PLAN_DAYS = Number(process.env.PLAN_DAYS || 30), PLAN_GB = Number(process.env.PLAN_GB || 1);
+const PLAN_DAYS = Number(process.env.PLAN_DAYS || 30), PLAN_GB = 2;
 const VERSIONS = ['24', '23', '22', '20'];
 
 if (process.getuid() !== 0) { console.error('root দিয়ে চালান'); process.exit(1); }
@@ -345,18 +345,23 @@ let botName = '';
 const btn = (text, callback_data, style) => ({ text, callback_data, ...(style && { style }) });
 const back = [btn('⬅️ Back', 'menu')];
 
-// rich message first; plain message with the same buttons if Telegram refuses it
-async function ui(chat_id, title, { text = '', table = [], rows = [] } = {}) {
+// one screen per chat: it is edited in place, every send and edit is a rich message
+const screen = {};
+async function ui(chat_id, title, { text = '', table = [], rows = [], fresh = false } = {}) {
   const blocks = [{ type: 'heading', size: 3, text: title }];
   if (text) blocks.push({ type: 'paragraph', text });
   if (table.length) blocks.push({ type: 'table', is_bordered: true, is_striped: true,
     cells: table.map((r) => r.map((c) => ({ text: String(c), align: 'left', valign: 'middle' }))) });
   for (const buttons of rows) blocks.push({ type: 'buttons', align: 'center', buttons });
-  const r = await tg('sendRichMessage', { chat_id, rich_message: { blocks } }).catch((e) => ({ ok: false, description: e.message }));
-  if (r.ok) return;
-  console.error('rich:', r.description);
-  await tg('sendMessage', { chat_id, text: [title, text, ...table.map((x) => x.join(': '))].filter(Boolean).join('\n'),
-    ...(rows.length && { reply_markup: { inline_keyboard: rows } }) }).catch(() => {});
+  const rich_message = { blocks };
+  const fail = (e) => ({ ok: false, description: e.message });
+  if (!fresh && screen[chat_id]) {
+    const r = await tg('editMessageText', { chat_id, message_id: screen[chat_id], rich_message }).catch(fail);
+    if (r.ok || /not modified/.test(r.description)) return;
+  }
+  const r = await tg('sendRichMessage', { chat_id, rich_message }).catch(fail);
+  if (!r.ok) return console.error('rich:', r.description);
+  if (!fresh) screen[chat_id] = r.result.message_id;
 }
 const say = (chat_id, text) => ui(chat_id, 'NOLOVE PANEL', { text, rows: [back] });
 
@@ -364,10 +369,9 @@ const member = (id) => members[id] ||= { refs: 0, used: 0, trial: false, history
 const note = (id, t) => { const h = member(id).history; h.push(`${day(Date.now())} ${t}`); h.splice(0, h.length - 10); keep(); };
 const panelOf = (id) => Object.keys(users).find((n) => users[n].tg === id);
 const points = (id) => member(id).refs - member(id).used;
-const offer = (id) => id === OWNER ? PLAN_DAYS : !member(id).trial ? TRIAL_DAYS : points(id) >= REFS_NEEDED ? PLAN_DAYS : 0;
+const offer = (id) => !member(id).trial ? TRIAL_DAYS : points(id) >= REFS_NEEDED ? PLAN_DAYS : 0;
 const full = () => Object.keys(users).filter((n) => !expired(n)).length >= MAX_USERS;
 function consume(id) {
-  if (id === OWNER) return;
   const m = member(id);
   if (!m.trial) m.trial = true; else m.used += REFS_NEEDED;
   keep();
@@ -386,7 +390,7 @@ const menu = (chat, id, first = '') => ui(chat, 'NOLOVE PANEL', {
 });
 
 const invite = (chat, id, text = '') => ui(chat, '🎁 Invite & Earn', {
-  text: `${text}${REFS_NEEDED} জনকে রেফার করলে ${PLAN_DAYS} দিনের সার্ভার।\n\n${inviteLink(id)}`,
+  text: `${text}${REFS_NEEDED} জনকে রেফার করলে ${PLAN_GB}GB সার্ভার (${PLAN_DAYS} দিন)।\n\n${inviteLink(id)}`,
   table: [['Total refer', member(id).refs], ['Available', points(id)]],
   rows: [[{ text: 'Copy Link', copy_text: { text: inviteLink(id) } }, { text: 'Share', url: 'https://t.me/share/url?url=' + encodeURIComponent(inviteLink(id)) }], back],
 });
@@ -399,10 +403,21 @@ function card(chat, name, pass) {
   return ui(chat, '✅ PANEL CREATED', {
     table: [['URL', PANEL_URL || '-'], ['Username', name], ...(pass ? [['Password', pass]] : []), ['Valid till', day(u.exp)],
       ['Storage', `${PLAN_GB} GB`], ['RAM', `${MAX_RAM_MB} MB`], ['Node.js', versions.join(', ')]],
-    text: '⚠️ পাসওয়ার্ড কাউকে দেবেন না।',
+    text: '⚠️ এখনই password কপি করে রাখুন, কাউকে দেবেন না।',
     rows: [copy, ...(PANEL_URL.startsWith('http') ? [[{ text: '🌐 Visit Panel', url: PANEL_URL }]] : []), back],
   });
 }
+
+const nav = [[btn('❌ Cancel', 'menu', 'danger')], back];
+const chooseType = (chat, id) => {
+  const mine = panelOf(id);
+  if (mine && !expired(mine)) return myPanel(chat, id);
+  return ui(chat, '🖥 CREATE YOUR PANEL', { text: 'Step 1: Choose your type', rows: [[btn('🟢 NodeJS Panel', 'node', 'primary')], ...nav] });
+};
+const chooseSize = (chat, id) => ui(chat, '🟢 NODEJS PANEL', {
+  text: `Step 2: Choose size\n${!member(id).trial ? `প্রথমবার ${TRIAL_DAYS} দিন ফ্রি` : `${REFS_NEEDED} refer লাগবে, আপনার আছে ${points(id)}`}`,
+  rows: [[btn(`💎 ${PLAN_GB}GB`, 'size', 'primary')], [btn('❌ Cancel', 'menu', 'danger')], [btn('⬅️ Back', 'create')]],
+});
 
 async function beginCreate(chat, id) {
   const mine = panelOf(id);
@@ -415,7 +430,7 @@ async function beginCreate(chat, id) {
     return card(chat, mine);
   }
   steps[id] = { step: 'user' };
-  return ui(chat, 'STEP 1 OF 2', { text: `মেয়াদ: ${days} দিন\nUsername পাঠান (৩-১৬টা ইংরেজি অক্ষর বা সংখ্যা, প্রথমটা অক্ষর)`, rows: [[btn('❌ Cancel', 'menu')]] });
+  return ui(chat, 'STEP 3: Username', { text: `মেয়াদ: ${days} দিন\nUsername পাঠান (৩-১৬টা ইংরেজি অক্ষর বা সংখ্যা, প্রথমটা অক্ষর)`, rows: nav });
 }
 
 async function finishCreate(chat, id, name, pass) {
@@ -426,7 +441,7 @@ async function finishCreate(chat, id, name, pass) {
   users[name] = { tg: id, uid, pass: hash(pass), approved: true, exp: Date.now() + days * 864e5, node: '24' };
   prepareHome(name); save(); consume(id); note(id, `created ${name} (${days} days)`);
   await card(chat, name, pass);
-  if (id !== OWNER) await ui(OWNER, 'নতুন প্যানেল', { text: `${name} (ID ${id})\nমুছতে: /remove ${name}` });
+  if (id !== OWNER) await ui(OWNER, 'নতুন প্যানেল', { fresh: true, text: `${name} (ID ${id})\nমুছতে: /remove ${name}` });
 }
 
 function myPanel(chat, id) {
@@ -446,8 +461,8 @@ const pages = {
   support: (chat) => contact(chat, '🆘 Support', 'যেকোনো সমস্যায় মেসেজ দিন।'),
   history: (chat, id) => ui(chat, 'History', { text: member(id).history.join('\n') || 'কিছু নেই', rows: [back] }),
   more: (chat) => ui(chat, 'More Features', { rows: [[btn('📊 Status', 'my', 'primary'), btn('❓ Help', 'help', 'primary')], back] }),
-  help: (chat) => say(chat, `১. Create Panel চাপুন\n২. username ও password দিন\n৩. Visit Panel থেকে লগইন করুন\n\nট্রায়াল ${TRIAL_DAYS} দিন, তারপর ${REFS_NEEDED} refer = ${PLAN_DAYS} দিন।`),
-  invite, my: myPanel, create: beginCreate,
+  help: (chat) => say(chat, `১. Create Panel → NodeJS → 2GB\n২. username ও password দিন\n৩. Visit Panel থেকে লগইন করুন\n\nট্রায়াল ${TRIAL_DAYS} দিন, তারপর ${REFS_NEEDED} refer = ${PLAN_DAYS} দিন।`),
+  invite, my: myPanel, create: chooseType, node: chooseSize, size: beginCreate,
   delete: (chat) => ui(chat, '🗑 Delete', { text: 'সব ফাইল মুছে যাবে। নিশ্চিত?', rows: [[btn('হ্যাঁ, মুছুন', 'delyes', 'danger'), btn('না', 'menu')]] }),
   delyes: (chat, id) => { const n = panelOf(id); if (!n) return myPanel(chat, id); remove(n); note(id, `deleted ${n}`); return say(chat, 'মুছে ফেলা হয়েছে'); },
 };
@@ -463,10 +478,11 @@ async function onMessage(m) {
   member(id); keep();
   if (cmd === '/start') {
     delete steps[id];
+    delete screen[chat];
     const ref = a?.match(/^ref(\d+)$/)?.[1];
     if (isNew && ref && ref !== id && members[ref]) {
       members[ref].refs++; note(ref, 'new refer');
-      await ui(ref, '🎉 নতুন refer', { text: `Available: ${points(ref)}`, rows: [back] });
+      await ui(ref, '🎉 নতুন refer', { fresh: true, text: `Available: ${points(ref)}`, rows: [back] });
     }
     return menu(chat, id, m.from.first_name);
   }
@@ -482,21 +498,22 @@ async function onMessage(m) {
     if (cmd === '/users') return say(chat, Object.entries(users).map(([n, u]) => `${n} ${day(u.exp)} ${procs[n] ? '🟢' : ''}`).join('\n') || 'কেউ নেই');
   }
   const s = steps[id];
+  const drop = () => tg('deleteMessage', { chat_id: chat, message_id: m.message_id }).catch(() => {});
   if (s && !text.startsWith('/')) {
+    await drop();
     if (s.step === 'user') {
       const name = text.toLowerCase();
-      if (!/^[a-z][a-z0-9]{2,15}$/.test(name) || Object.hasOwn(users, name)) return say(chat, 'এই username চলবে না, আরেকটা পাঠান');
+      if (!/^[a-z][a-z0-9]{2,15}$/.test(name) || Object.hasOwn(users, name)) return ui(chat, 'STEP 3: Username', { text: 'এই username চলবে না, আরেকটা পাঠান', rows: nav });
       steps[id] = { step: 'pass', name };
-      return ui(chat, 'STEP 2 OF 2', { text: 'Password পাঠান (কমপক্ষে ৮ অক্ষর, space ছাড়া)', rows: [[btn('🎲 Random', 'random', 'primary'), btn('❌ Cancel', 'menu')]] });
+      return ui(chat, 'STEP 4: Password', { text: 'Password পাঠান (কমপক্ষে ৮ অক্ষর, space ছাড়া)', rows: [[btn('🎲 Random', 'random', 'primary'), btn('❌ Cancel', 'menu', 'danger')], back] });
     }
-    await tg('deleteMessage', { chat_id: chat, message_id: m.message_id }).catch(() => {});
-    if (text.length < 8 || /\s/.test(text)) return say(chat, 'কমপক্ষে ৮ অক্ষর, space ছাড়া আবার পাঠান');
+    if (text.length < 8 || /\s/.test(text)) return ui(chat, 'STEP 4: Password', { text: 'কমপক্ষে ৮ অক্ষর, space ছাড়া আবার পাঠান', rows: nav });
     delete steps[id];
     return finishCreate(chat, id, s.name, text);
   }
   if (cmd === '/status') return myPanel(chat, id);
   if (cmd === '/delete') return pages.delete(chat, id);
-  if (cmd === '/create') return beginCreate(chat, id);
+  if (cmd === '/create') return chooseType(chat, id);
   return menu(chat, id, m.from.first_name);
 }
 
@@ -504,6 +521,7 @@ async function onCallback(q) {
   await tg('answerCallbackQuery', { callback_query_id: q.id }).catch(() => {});
   const id = String(q.from.id), chat = q.message?.chat.id ?? q.from.id;
   if (q.message && q.message.chat.type !== 'private') return;
+  if (q.message) screen[chat] = q.message.message_id;
   if (q.data === 'random') {
     const s = steps[id];
     if (s?.step !== 'pass') return;
