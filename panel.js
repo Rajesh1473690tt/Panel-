@@ -15,7 +15,7 @@ const OWNER_LINK = 'https://t.me/ApXeminibot';
 const PANEL_URL = process.env.PANEL_URL || '';
 const PORT = Number(process.env.PANEL_PORT || 3000);
 const DATA = process.env.DATA_DIR || '/root/panel-data';
-const MAX_USERS = 50, MAX_RUNNING = 5, RAM_PER_GB = Number(process.env.RAM_PER_GB || 1024), MAX_UPLOAD = 20 * 1024 * 1024;
+const MAX_USERS = 8, MAX_RUNNING = 5, RAM_PER_GB = Number(process.env.RAM_PER_GB || 1024), MAX_UPLOAD = 20 * 1024 * 1024;
 const PLAN_DAYS = Number(process.env.PLAN_DAYS || 30), PLAN_GB = 2;
 const VERSIONS = ['24', '23', '22', '20'];
 const MAX_PANELS = 2; // panels per Telegram user
@@ -785,13 +785,6 @@ async function onMessage(m) {
   if (id === OWNER) {
     if (cmd === '/give') return givePoints(chat, a, b);
     if (cmd === '/pts') return giveAll(chat, a);
-    if (/^\/alldelete?$/i.test(cmd)) {
-      delete steps[id];
-      const n = Object.keys(users).length;
-      if (!n) return say(chat, 'কোনো প্যানেল নেই');
-      return ui(chat, '⚠️ DELETE ALL PANELS', { fresh: true, text: `${n}টা প্যানেল আর তার সব ফাইল চিরতরে মুছে যাবে। ফেরত আনা যাবে না। নিশ্চিত?`,
-        rows: [[btn(`🗑 হ্যাঁ, সব মুছুন (${n})`, 'wipe', 'danger')], [btn('❌ Cancel', 'menu')]] });
-    }
     if (cmd === '/approve' && Object.hasOwn(users, a)) { users[a].approved = true; save(); return say(chat, 'হয়েছে'); }
     if (cmd === '/remove' && Object.hasOwn(users, a)) return say(chat, remove(a));
     if (cmd === '/users') return say(chat, Object.entries(users).map(([n, u]) => `${n} ${day(u.exp)} ${procs[n] ? '🟢' : ''}`).join('\n') || 'কেউ নেই');
@@ -844,11 +837,6 @@ async function onCallback(q) {
   }
   if ((action === 'ok' || action === 'no') && id === OWNER) return decide(chat, target, action === 'ok');
   if (action === 'reset') return resetPassword(chat, id, target);
-  if (action === 'wipe' && id === OWNER) {
-    const all = Object.keys(users);
-    for (const name of all) { const tgId = users[name].tg; remove(name); note(tgId, `owner deleted ${name}`); }
-    return say(chat, `✅ ${all.length}টা প্যানেল মুছে ফেলা হয়েছে`);
-  }
   if (action === 'renew' && owned) return chooseSize(chat, id, target);
   if (action === 'del') return askDelete(chat, id, target);
   if (action === 'delyes' && owned) { remove(target); note(id, `deleted ${target}`); return myPanel(chat, id); }
