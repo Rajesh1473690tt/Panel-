@@ -174,54 +174,71 @@ pre{background:var(--c);margin:0;height:52vh;overflow:auto;white-space:pre-wrap;
 #menu{position:fixed;top:0;bottom:0;left:0;width:72%;max-width:300px;background:#000;border-right:1px solid #3a2424;overflow:auto;padding:12px;z-index:2}
 #menu button{display:block;width:100%;text-align:left;padding:18px;margin:0 0 9px;border:0}#menu button.on{background:var(--r);color:#fff}
 nav{position:fixed;bottom:16px;left:0;right:0;display:flex;justify-content:center;gap:36px}nav button{width:66px;height:58px;border-radius:30px;font-size:22px}
+.wide{width:100%;border:0;border-radius:30px;padding:17px;margin:0 0 10px}.red{background:var(--r);color:#fff;flex:1;border:0;border-radius:30px;padding:17px}
+h2{margin:0 0 12px;font-weight:900;color:#fff}#files div{align-items:center;color:#ffd9d9}#files span{flex:1}#files button{margin:0;padding:0 8px;border:0;background:none}
+#sheet{position:fixed;left:12px;right:12px;bottom:90px;z-index:3;background:#241a19;border-radius:18px;padding:12px}#sheet button,#bar button{width:100%}
+#bar{position:fixed;left:12px;right:12px;bottom:84px;display:flex;gap:10px}#bar button{background:var(--r);color:#fff}
 </style>
 <div id=login><h3>Login</h3><input id=u placeholder=username autocapitalize=none> <input id=p type=password placeholder=password> <button onclick=login()>Login</button></div>
 <div id=app hidden>
-<div id=menu hidden></div>
+<h2>NOLOVE <small id=dot></small></h2><div id=menu hidden></div><div id=sheet hidden></div>
 <section id=Terminal><div class=ctl><button style="background:#4a1214" onclick=run()>▶</button><button style="background:#e6b10f" onclick=restart()>⟳</button><button style="background:var(--r)" onclick="act('/stop')">■</button></div>
 <pre id=log></pre><input id=cmd placeholder="» Type a command..." onkeydown="if(event.key=='Enter')send()">
 <div class=grid id=stats></div></section>
-<section id=Files hidden><input type=file id=up multiple> <button onclick=upload()>Upload & Start</button><br>
-<button onclick=selAll()>Select All</button> <button onclick=move()>Move</button> <button onclick=del()>Delete</button> <button onclick=unz()>Unzip</button> <button onclick=mk()>New Folder</button>
-<div id=files></div><input id=fn value=index.js> <button onclick=openF()>Open</button> <button onclick=saveF()>Save</button><textarea id=ed spellcheck=false></textarea></section>
+<section id=Files hidden><button class=wide onclick=mk()>Create Directory</button>
+<div class=ctl><button class=red onclick="$('up').click()">Upload</button><button class=red onclick=newFile()>New File</button></div><input type=file id=up multiple hidden onchange=upload()>
+<p><input type=checkbox onchange=selAll(this.checked) id=all> <span id=path></span></p><div id=files></div>
+<div id=bar hidden><button onclick="move([...sel])">Move</button><button onclick="del([...sel])">Delete</button></div></section>
+<section id=Edit hidden><p id=fn></p><textarea id=ed spellcheck=false></textarea><div class=ctl><button class=red onclick=saveF()>Save</button><button class=red onclick="go('Files')">Back</button></div></section>
 <section id=Startup hidden><p>Node.js version</p><select id=ver onchange=setVer()><option>24<option>23<option>22<option>20</select><p>Main file</p><input id=main placeholder=index.js></section>
 <section id=Account hidden><div class=grid id=acc></div></section>
 <nav><button onclick="go('Terminal')">⌂</button><button onclick="go('Account')">👤</button><button onclick="$('menu').hidden=!$('menu').hidden">☰</button></nav></div>
 <script>
-const $=id=>document.getElementById(id);const sel=new Set();let last='';
+const $=id=>document.getElementById(id);const sel=new Set();let last='',cwd='',all=[];
 async function api(p,opt={}){const r=await fetch(p,{...opt,headers:{'x-panel':'1'}});const t=await r.text();if(!r.ok){alert(t);throw new Error(t)}return t}
 const e=encodeURIComponent;
 const post=(p,d)=>api(p,{method:'POST',body:JSON.stringify(d||{})});
 async function act(p,d){await post(p,d);show()}
 async function login(){await post('/login',{u:$('u').value.trim(),p:$('p').value});show()}
-function go(n){for(const x of document.querySelectorAll('section'))x.hidden=x.id!==n;$('menu').hidden=true;
+function go(n){for(const x of document.querySelectorAll('section'))x.hidden=x.id!==n;$('menu').hidden=true;$('sheet').hidden=true;
 for(const b of $('menu').children)b.className=b.dataset.n===n?'on':''}
 for(const [n,i] of [['Terminal','>_'],['Files','📁'],['Startup','⚙'],['Account','👤'],['Logout','↪']]){const b=document.createElement('button');b.dataset.n=n;b.textContent=i+'   '+n;b.onclick=()=>n==='Logout'?post('/logout').then(()=>location.reload()):go(n);$('menu').append(b)}
 go('Terminal');
 function cards(id,list){$(id).replaceChildren(...list.map(([k,v])=>{const d=document.createElement('div'),b=document.createElement('b');d.className='card';d.textContent=k;b.textContent=v;d.append(b);return d}))}
 async function show(){const s=await (await fetch('/state')).json();if(!s)return;
-$('login').hidden=true;$('app').hidden=false;
+$('login').hidden=true;$('app').hidden=false;$('dot').textContent=s.running?'🟢':'🔴';
 const u=s.up,l=$('log'),end=l.scrollHeight-l.scrollTop-l.clientHeight<40;if(l.textContent!==s.log){l.textContent=s.log;if(end)l.scrollTop=l.scrollHeight}
 cards('stats',[['Address',location.host],['Uptime',s.running?Math.floor(u/3600)+'h '+Math.floor(u/60)%60+'m '+u%60+'s':'Offline'],['CPU Load',s.cpu+'%'],['Memory',s.mem+' / '+s.ram+' MiB'],['Disk',s.used+' MiB / '+s.gb+' GiB']]);
 cards('acc',[['Username',s.name],['Valid till',s.till],['Storage',s.gb+' GB'],['Node.js',s.node]]);
 if(document.activeElement!==$('ver'))$('ver').value=s.node;
-const k=JSON.stringify(s.files);if(k===last)return;last=k;
-for(const p of sel)if(!s.files.some(f=>f.p===p))sel.delete(p);
-$('files').replaceChildren(...s.files.map(f=>{const d=document.createElement('div'),c=document.createElement('input'),a=document.createElement('span');
-c.type='checkbox';c.value=f.p;c.checked=sel.has(f.p);c.onchange=()=>c.checked?sel.add(f.p):sel.delete(f.p);
-a.textContent=(f.d?'📁 ':'📄 ')+f.p;a.onclick=()=>{if(!f.d){$('fn').value=f.p;openF()}};d.append(c,a);return d}))}
+const k=JSON.stringify(s.files);if(k===last)return;last=k;all=s.files;draw()}
+const join=n=>cwd?cwd+'/'+n:n;
+function draw(){for(const p of sel)if(!all.some(f=>f.p===p))sel.delete(p);
+$('path').textContent='/ home / '+(cwd?cwd.split('/').join(' / ')+' /':'');
+const list=all.filter(f=>f.p.slice(0,Math.max(0,f.p.lastIndexOf('/')))===cwd).sort((a,b)=>b.d-a.d||a.p.localeCompare(b.p));
+const rows=list.map(f=>{const d=document.createElement('div'),c=document.createElement('input'),a=document.createElement('span'),m=document.createElement('button');
+c.type='checkbox';c.value=f.p;c.checked=sel.has(f.p);c.onchange=()=>{c.checked?sel.add(f.p):sel.delete(f.p);$('bar').hidden=!sel.size};
+a.textContent=(f.d?'📁 ':'📄 ')+f.p.split('/').pop();a.onclick=()=>f.d?open_(f.p):openF(f.p);
+m.textContent='•••';m.onclick=()=>sheet(f);d.append(c,a,m);return d});
+if(cwd){const d=document.createElement('div');d.textContent='📁 ..';d.onclick=()=>open_(cwd.split('/').slice(0,-1).join('/'));rows.unshift(d)}
+$('files').replaceChildren(...rows);$('bar').hidden=!sel.size}
+function open_(p){cwd=p;sel.clear();$('all').checked=false;draw()}
+function sheet(f){const items=[['Rename',()=>rename(f.p)],['Move',()=>move([f.p])],['Delete',()=>del([f.p])]];
+if(f.p.toLowerCase().endsWith('.zip'))items.unshift(['Unzip',()=>act('/unzip?f='+e(f.p))]);
+if(!f.d)items.unshift(['Edit',()=>openF(f.p)]);items.push(['Cancel',()=>{}]);
+$('sheet').replaceChildren(...items.map(([t,fn])=>{const b=document.createElement('button');b.textContent=t;b.onclick=()=>{$('sheet').hidden=true;fn()};return b}));$('sheet').hidden=false}
 async function send(){await post('/input',{t:$('cmd').value});$('cmd').value='';show()}
 async function restart(){await post('/stop');await run()}
-function selAll(){const b=[...$('files').querySelectorAll('input')],on=b.some(c=>!c.checked);b.forEach(c=>{c.checked=on;c.onchange()})}
-const picked=()=>{if(!sel.size){alert('Select files first');throw 0}return [...sel]};
-async function move(){const list=picked(),to=prompt('Move to folder (. = main folder)','.');if(to!==null){await act('/move',{list,to});sel.clear()}}
-async function del(){const list=picked();if(confirm('Delete '+list.length+' item(s)?')){await act('/delete',{list});sel.clear()}}
-async function unz(){for(const f of picked())if(f.toLowerCase().endsWith('.zip'))await post('/unzip?f='+e(f));show()}
-async function mk(){const n=prompt('Folder name');if(n)await act('/mkdir?f='+e(n))}
-async function openF(){$('ed').value=await api('/file?f='+e($('fn').value))}
-async function saveF(){await api('/file?f='+e($('fn').value),{method:'PUT',body:$('ed').value});alert('Saved');show()}
-async function upload(){for(const f of $('up').files){await api('/file?f='+e(f.name),{method:'PUT',body:f});if(f.name.toLowerCase().endsWith('.zip'))await post('/unzip?f='+e(f.name))}
-await restart();go('Terminal')}
+function selAll(on){for(const c of $('files').querySelectorAll('input')){c.checked=on;c.onchange()}}
+async function move(list){const to=prompt('Move to folder (. = main folder)','.');if(to!==null){await act('/move',{list,to});sel.clear();draw()}}
+async function del(list){if(confirm('Delete '+list.length+' item(s)?')){await act('/delete',{list});sel.clear();draw()}}
+async function rename(p){const n=prompt('New name',p.split('/').pop());if(n)await act('/rename',{from:p,name:n})}
+async function mk(){const n=prompt('Folder name');if(n)await act('/mkdir?f='+e(join(n)))}
+async function openF(p){$('ed').value=await api('/file?f='+e(p));$('fn').textContent=p;go('Edit')}
+function newFile(){const n=prompt('File name');if(!n)return;if(all.some(f=>f.p===join(n)))return alert('Already exists');$('fn').textContent=join(n);$('ed').value='';go('Edit')}
+async function saveF(){await api('/file?f='+e($('fn').textContent),{method:'PUT',body:$('ed').value});alert('Saved');show()}
+async function upload(){for(const f of $('up').files){const p=join(f.name);await api('/file?f='+e(p),{method:'PUT',body:f});if(p.toLowerCase().endsWith('.zip')&&confirm('Unzip '+f.name+'?'))await post('/unzip?f='+e(p))}
+$('up').value='';show()}
 async function run(){await act('/run?f='+e($('main').value))}
 async function setVer(){await act('/version',{v:$('ver').value})}
 setInterval(()=>{if(!$('app').hidden)show()},3000);show();
@@ -261,7 +278,7 @@ http.createServer(async (req, res) => {
     const name = sessions.get((req.headers.cookie || '').match(/(?:^|; )sid=([a-f0-9]+)/)?.[1]);
     if (!name || !users[name] || expired(name)) return url.pathname === '/state' ? send(200, 'null') : send(401, 'লগইন করুন');
     if (url.pathname === '/state') {
-      const out = await asUser(name, 'find', ['.', '-mindepth', '1', '(', '-name', 'node_modules', '-o', '-name', '.npm', ')', '-prune', '-o', '-printf', '%y %P\\0']);
+      const out = await asUser(name, 'find', ['.', '-mindepth', '1', '(', '(', '-name', 'node_modules', '-o', '-name', '.npm', ')', '-prune', '-printf', '%y %P\\0', ')', '-o', '-printf', '%y %P\\0']);
       const files = out.toString().split('\0').filter(Boolean).map((x) => ({ d: x[0] === 'd', p: x.slice(2) })).sort((a, b) => a.p.localeCompare(b.p));
       return send(200, JSON.stringify({ name, running: !!procs[name], up: procs[name] ? Math.floor((Date.now() - procs[name].at) / 1000) : 0, cpu: procs[name]?.cpu || 0, mem: procs[name]?.mem || 0, ram: MAX_RAM_MB, log: logs[name] || '', files, node: users[name].node, till: day(users[name].exp), used: await usedMB(name), gb: PLAN_GB }), 'application/json');
     }
@@ -280,6 +297,13 @@ http.createServer(async (req, res) => {
         const { v } = JSON.parse(await body(req));
         if (!VERSIONS.includes(v)) throw new Error('ভার্সন ঠিক নেই');
         nodeBin(v); users[name].node = v; save();
+        return send(200, 'ok');
+      }
+      if (url.pathname === '/rename') {
+        const { from, name: to } = JSON.parse(await body(req));
+        if (String(to).includes('/')) throw new Error('ফাইলের নাম ঠিক নেই');
+        const a = safePath(from), b = safePath(path.posix.join(path.posix.dirname(a), String(to)));
+        await asUser(name, 'sh', ['-c', '[ ! -e "$2" ] && mv -- "$1" "$2" || { echo "name already exists" >&2; exit 1; }', 'sh', a, b]);
         return send(200, 'ok');
       }
       if (url.pathname === '/mkdir') { await asUser(name, 'mkdir', ['-p', safePath(f)]); return send(200, 'ok'); }
