@@ -31,6 +31,7 @@ if (top === '/root') {
   }
   fs.chmodSync(top, 0o711);
 }
+if (top !== '/root') { try { fs.chmodSync('/root', 0o700); } catch {} }
 fs.chmodSync(DATA, 0o711);
 fs.chmodSync(path.join(DATA, 'homes'), 0o711);
 
@@ -335,50 +336,183 @@ http.createServer(async (req, res) => {
 const tg = async (method, data) => (await fetch(`https://api.telegram.org/bot${TOKEN}/${method}`, {
   method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data), signal: AbortSignal.timeout(60000),
 })).json();
-const say = (chat_id, text) => tg('sendMessage', { chat_id, text }).catch(() => {});
+const TRIAL_DAYS = 4, REFS_NEEDED = 2;
+const MDB = path.join(DATA, 'members.json');
+const members = fs.existsSync(MDB) ? JSON.parse(fs.readFileSync(MDB)) : {};
+const keep = () => fs.writeFileSync(MDB, JSON.stringify(members), { mode: 0o600 });
+const steps = {};
+let botName = '';
+const btn = (text, callback_data, style) => ({ text, callback_data, ...(style && { style }) });
+const back = [btn('⬅️ Back', 'menu')];
+
+// rich message first; plain message with the same buttons if Telegram refuses it
+async function ui(chat_id, title, { text = '', table = [], rows = [] } = {}) {
+  const blocks = [{ type: 'heading', size: 3, text: title }];
+  if (text) blocks.push({ type: 'paragraph', text });
+  if (table.length) blocks.push({ type: 'table', is_bordered: true, is_striped: true,
+    cells: table.map((r) => r.map((c) => ({ text: String(c), align: 'left', valign: 'middle' }))) });
+  for (const buttons of rows) blocks.push({ type: 'buttons', align: 'center', buttons });
+  const r = await tg('sendRichMessage', { chat_id, rich_message: { blocks } }).catch((e) => ({ ok: false, description: e.message }));
+  if (r.ok) return;
+  console.error('rich:', r.description);
+  await tg('sendMessage', { chat_id, text: [title, text, ...table.map((x) => x.join(': '))].filter(Boolean).join('\n'),
+    ...(rows.length && { reply_markup: { inline_keyboard: rows } }) }).catch(() => {});
+}
+const say = (chat_id, text) => ui(chat_id, 'NOLOVE PANEL', { text, rows: [back] });
+
+const member = (id) => members[id] ||= { refs: 0, used: 0, trial: false, history: [] };
+const note = (id, t) => { const h = member(id).history; h.push(`${day(Date.now())} ${t}`); h.splice(0, h.length - 10); keep(); };
+const panelOf = (id) => Object.keys(users).find((n) => users[n].tg === id);
+const points = (id) => member(id).refs - member(id).used;
+const offer = (id) => id === OWNER ? PLAN_DAYS : !member(id).trial ? TRIAL_DAYS : points(id) >= REFS_NEEDED ? PLAN_DAYS : 0;
+const full = () => Object.keys(users).filter((n) => !expired(n)).length >= MAX_USERS;
+function consume(id) {
+  if (id === OWNER) return;
+  const m = member(id);
+  if (!m.trial) m.trial = true; else m.used += REFS_NEEDED;
+  keep();
+}
+const inviteLink = (id) => `https://t.me/${botName}?start=ref${id}`;
+
+const menu = (chat, id, first = '') => ui(chat, 'NOLOVE PANEL', {
+  text: `Hi ${first} 👋\nPick an option below`,
+  table: [['💰 Balance', `${points(id)} refer`], ['🖥 Panels', `${panelOf(id) ? 1 : 0} / 1`], ['👑 Plan', id === OWNER ? 'Owner' : 'Standard'], ['📡 Status', 'Online']],
+  rows: [[btn('🖥 Create Panel', 'create', 'success'), btn('My Panels', 'my', 'primary')],
+    [btn('Balance', 'balance', 'primary'), btn('👑 VIP', 'vip', 'primary')],
+    [btn('Invite & Earn', 'invite', 'primary')],
+    [btn('🖥 Buy VPS', 'vps', 'primary'), btn('Buy ADP', 'adp', 'primary')],
+    [btn('History', 'history', 'primary'), btn('🆘 Support', 'support', 'primary')],
+    [btn('More Features', 'more', 'primary')]],
+});
+
+const invite = (chat, id, text = '') => ui(chat, '🎁 Invite & Earn', {
+  text: `${text}${REFS_NEEDED} জনকে রেফার করলে ${PLAN_DAYS} দিনের সার্ভার।\n\n${inviteLink(id)}`,
+  table: [['Total refer', member(id).refs], ['Available', points(id)]],
+  rows: [[{ text: 'Copy Link', copy_text: { text: inviteLink(id) } }, { text: 'Share', url: 'https://t.me/share/url?url=' + encodeURIComponent(inviteLink(id)) }], back],
+});
+
+function card(chat, name, pass) {
+  const u = users[name];
+  const versions = VERSIONS.filter((v) => { try { return !!nodeBin(v); } catch { return false; } });
+  const copy = [{ text: '👤 Copy Username', copy_text: { text: name } }];
+  if (pass) copy.unshift({ text: '🔑 Copy Password', copy_text: { text: pass.slice(0, 256) } });
+  return ui(chat, '✅ PANEL CREATED', {
+    table: [['URL', PANEL_URL || '-'], ['Username', name], ...(pass ? [['Password', pass]] : []), ['Valid till', day(u.exp)],
+      ['Storage', `${PLAN_GB} GB`], ['RAM', `${MAX_RAM_MB} MB`], ['Node.js', versions.join(', ')]],
+    text: '⚠️ পাসওয়ার্ড কাউকে দেবেন না।',
+    rows: [copy, ...(PANEL_URL.startsWith('http') ? [[{ text: '🌐 Visit Panel', url: PANEL_URL }]] : []), back],
+  });
+}
+
+async function beginCreate(chat, id) {
+  const mine = panelOf(id);
+  if (mine && !expired(mine)) return myPanel(chat, id);
+  const days = offer(id);
+  if (!days) return invite(chat, id, 'ফ্রি ট্রায়াল শেষ।\n');
+  if (full()) return say(chat, 'এখন সার্ভার ভর্তি, পরে চেষ্টা করুন');
+  if (mine) {
+    users[mine].exp = Date.now() + days * 864e5; consume(id); save(); note(id, `renewed ${days} days`);
+    return card(chat, mine);
+  }
+  steps[id] = { step: 'user' };
+  return ui(chat, 'STEP 1 OF 2', { text: `মেয়াদ: ${days} দিন\nUsername পাঠান (৩-১৬টা ইংরেজি অক্ষর বা সংখ্যা, প্রথমটা অক্ষর)`, rows: [[btn('❌ Cancel', 'menu')]] });
+}
+
+async function finishCreate(chat, id, name, pass) {
+  const days = offer(id);
+  if (panelOf(id) || !days || full()) return beginCreate(chat, id);
+  if (Object.hasOwn(users, name)) return say(chat, 'এই username নেওয়া হয়ে গেছে, আবার Create Panel চাপুন');
+  const uid = Math.max(20000, ...Object.values(users).map((u) => u.uid)) + 1;
+  users[name] = { tg: id, uid, pass: hash(pass), approved: true, exp: Date.now() + days * 864e5, node: '24' };
+  prepareHome(name); save(); consume(id); note(id, `created ${name} (${days} days)`);
+  await card(chat, name, pass);
+  if (id !== OWNER) await ui(OWNER, 'নতুন প্যানেল', { text: `${name} (ID ${id})\nমুছতে: /remove ${name}` });
+}
+
+function myPanel(chat, id) {
+  const n = panelOf(id);
+  if (!n) return ui(chat, 'My Panels', { text: 'কোনো প্যানেল নেই', rows: [[btn('🖥 Create Panel', 'create', 'success')], back] });
+  return ui(chat, 'My Panels', {
+    table: [['Username', n], ['Status', expired(n) ? 'মেয়াদ শেষ' : procs[n] ? '🟢 চলছে' : '🔴 বন্ধ'], ['Valid till', day(users[n].exp)]],
+    rows: [[{ text: 'Copy Username', copy_text: { text: n } }], ...(expired(n) ? [[btn('♻️ Renew', 'create', 'success')]] : []), [btn('🗑 Delete', 'delete', 'danger')], back],
+  });
+}
+
+const pages = {
+  balance: (chat, id) => ui(chat, 'Balance', { table: [['Total refer', member(id).refs], ['খরচ হয়েছে', member(id).used], ['Available', points(id)], ['Free trial', member(id).trial ? 'ব্যবহার হয়েছে' : 'বাকি আছে']], rows: [[btn('Invite & Earn', 'invite', 'primary')], back] }),
+  vip: (chat) => contact(chat, '👑 VIP', 'VIP প্ল্যানের জন্য মালিকের সাথে কথা বলুন।'),
+  vps: (chat) => contact(chat, '🖥 Buy VPS', 'VPS কিনতে মালিকের সাথে কথা বলুন।'),
+  adp: (chat) => contact(chat, 'Buy ADP', 'ADP কিনতে মালিকের সাথে কথা বলুন।'),
+  support: (chat) => contact(chat, '🆘 Support', 'যেকোনো সমস্যায় মেসেজ দিন।'),
+  history: (chat, id) => ui(chat, 'History', { text: member(id).history.join('\n') || 'কিছু নেই', rows: [back] }),
+  more: (chat) => ui(chat, 'More Features', { rows: [[btn('📊 Status', 'my', 'primary'), btn('❓ Help', 'help', 'primary')], back] }),
+  help: (chat) => say(chat, `১. Create Panel চাপুন\n২. username ও password দিন\n৩. Visit Panel থেকে লগইন করুন\n\nট্রায়াল ${TRIAL_DAYS} দিন, তারপর ${REFS_NEEDED} refer = ${PLAN_DAYS} দিন।`),
+  invite, my: myPanel, create: beginCreate,
+  delete: (chat) => ui(chat, '🗑 Delete', { text: 'সব ফাইল মুছে যাবে। নিশ্চিত?', rows: [[btn('হ্যাঁ, মুছুন', 'delyes', 'danger'), btn('না', 'menu')]] }),
+  delyes: (chat, id) => { const n = panelOf(id); if (!n) return myPanel(chat, id); remove(n); note(id, `deleted ${n}`); return say(chat, 'মুছে ফেলা হয়েছে'); },
+};
+function contact(chat, title, text) {
+  return ui(chat, title, { text, rows: [[{ text: '💬 Contact Owner', url: `tg://user?id=${OWNER}` }], back] });
+}
 
 async function onMessage(m) {
   if (m.chat.type !== 'private' || !m.text) return;
-  const id = String(m.from.id), chat = m.chat.id;
-  const [cmd, a, b] = m.text.trim().split(/\s+/);
-  const mine = Object.keys(users).find((n) => users[n].tg === id);
-  if (cmd === '/create') {
-    await tg('deleteMessage', { chat_id: chat, message_id: m.message_id }).catch(() => {});
-    if (mine) return say(chat, `আপনার প্যানেল আগে থেকেই আছে: ${mine}`);
-    const name = String(a || '').toLowerCase();
-    if (!/^[a-z][a-z0-9]{2,15}$/.test(name) || !b || b.length < 8) return say(chat, 'লিখুন: /create username password\n(username ৩-১৬ অক্ষর, password কমপক্ষে ৮)');
-    if (Object.hasOwn(users, name)) return say(chat, 'এই username নেওয়া হয়ে গেছে');
-    if (Object.keys(users).length >= MAX_USERS) return say(chat, 'আর জায়গা নেই');
-    const uid = Math.max(20000, ...Object.values(users).map((u) => u.uid)) + 1;
-    users[name] = { tg: id, uid, pass: hash(b), approved: id === OWNER, exp: Date.now() + PLAN_DAYS * 864e5, node: '24' };
-    prepareHome(name); save();
-    const esc = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    const card = await tg('sendMessage', {
-      chat_id: chat, parse_mode: 'HTML',
-      text: `✅ <b>Panel Created</b>\n\nUsername: <code>${name}</code>\nPassword: <code>${esc(b)}</code>\nLink: ${esc(PANEL_URL)}\nValidity: ${PLAN_DAYS} days (till ${day(users[name].exp)})\nStorage: ${PLAN_GB} GB\nRAM: ${MAX_RAM_MB} MB\nNode.js: 20, 22, 23, 24`,
-      reply_markup: { inline_keyboard: [[{ text: 'Copy Username', copy_text: { text: name } }, { text: 'Copy Password', copy_text: { text: b.slice(0, 256) } }]] },
-    });
-    if (!card.ok) console.error('card:', card.description);
-    if (id === OWNER) return;
-    await say(OWNER, `নতুন অনুরোধ: ${name} (ID ${id}, ${m.from.first_name})\n/approve ${name}\n/remove ${name}`);
-    return say(chat, 'অনুরোধ পাঠানো হয়েছে, অনুমোদনের অপেক্ষা করুন');
-  }
-  if (cmd === '/delete') {
-    if (!mine) return say(chat, 'আপনার প্যানেল নেই');
-    if (a !== 'yes') return say(chat, 'সব ফাইল মুছে যাবে। নিশ্চিত হলে: /delete yes');
-    return say(chat, remove(mine));
-  }
-  if (cmd === '/status') return say(chat, mine ? `${mine}: ${users[mine].approved ? (procs[mine] ? '🟢 চলছে' : '🔴 বন্ধ') : 'অনুমোদনের অপেক্ষায়'}\n${PANEL_URL}` : 'আপনার প্যানেল নেই');
-  if (id === OWNER) {
-    if (cmd === '/approve' && Object.hasOwn(users, a)) {
-      users[a].approved = true; save();
-      await say(users[a].tg, `অনুমোদন হয়েছে ✅\n${PANEL_URL}`);
-      return say(chat, 'হয়েছে');
+  const id = String(m.from.id), chat = m.chat.id, text = m.text.trim();
+  const [cmd, a, b] = text.split(/\s+/);
+  const isNew = !members[id] && !panelOf(id);
+  member(id); keep();
+  if (cmd === '/start') {
+    delete steps[id];
+    const ref = a?.match(/^ref(\d+)$/)?.[1];
+    if (isNew && ref && ref !== id && members[ref]) {
+      members[ref].refs++; note(ref, 'new refer');
+      await ui(ref, '🎉 নতুন refer', { text: `Available: ${points(ref)}`, rows: [back] });
     }
-    if (cmd === '/remove' && Object.hasOwn(users, a)) return say(chat, remove(a));
-    if (cmd === '/users') return say(chat, Object.entries(users).map(([n, u]) => `${n} ${u.approved ? '✅' : '⏳'} ${procs[n] ? '🟢' : ''}`).join('\n') || 'কেউ নেই');
+    return menu(chat, id, m.from.first_name);
   }
-  return say(chat, `/create username password\n/status\n/delete\nআপনার ID: ${id}`);
+  if (cmd === '/create' && a) {
+    await tg('deleteMessage', { chat_id: chat, message_id: m.message_id }).catch(() => {});
+    const name = a.toLowerCase();
+    if (!/^[a-z][a-z0-9]{2,15}$/.test(name) || !b || b.length < 8) return say(chat, 'username ৩-১৬ অক্ষর, password কমপক্ষে ৮');
+    return finishCreate(chat, id, name, b);
+  }
+  if (id === OWNER) {
+    if (cmd === '/approve' && Object.hasOwn(users, a)) { users[a].approved = true; save(); return say(chat, 'হয়েছে'); }
+    if (cmd === '/remove' && Object.hasOwn(users, a)) return say(chat, remove(a));
+    if (cmd === '/users') return say(chat, Object.entries(users).map(([n, u]) => `${n} ${day(u.exp)} ${procs[n] ? '🟢' : ''}`).join('\n') || 'কেউ নেই');
+  }
+  const s = steps[id];
+  if (s && !text.startsWith('/')) {
+    if (s.step === 'user') {
+      const name = text.toLowerCase();
+      if (!/^[a-z][a-z0-9]{2,15}$/.test(name) || Object.hasOwn(users, name)) return say(chat, 'এই username চলবে না, আরেকটা পাঠান');
+      steps[id] = { step: 'pass', name };
+      return ui(chat, 'STEP 2 OF 2', { text: 'Password পাঠান (কমপক্ষে ৮ অক্ষর, space ছাড়া)', rows: [[btn('🎲 Random', 'random', 'primary'), btn('❌ Cancel', 'menu')]] });
+    }
+    await tg('deleteMessage', { chat_id: chat, message_id: m.message_id }).catch(() => {});
+    if (text.length < 8 || /\s/.test(text)) return say(chat, 'কমপক্ষে ৮ অক্ষর, space ছাড়া আবার পাঠান');
+    delete steps[id];
+    return finishCreate(chat, id, s.name, text);
+  }
+  if (cmd === '/status') return myPanel(chat, id);
+  if (cmd === '/delete') return pages.delete(chat, id);
+  if (cmd === '/create') return beginCreate(chat, id);
+  return menu(chat, id, m.from.first_name);
+}
+
+async function onCallback(q) {
+  await tg('answerCallbackQuery', { callback_query_id: q.id }).catch(() => {});
+  const id = String(q.from.id), chat = q.message?.chat.id ?? q.from.id;
+  if (q.message && q.message.chat.type !== 'private') return;
+  if (q.data === 'random') {
+    const s = steps[id];
+    if (s?.step !== 'pass') return;
+    delete steps[id];
+    return finishCreate(chat, id, s.name, crypto.randomBytes(6).toString('hex'));
+  }
+  delete steps[id];
+  if (Object.hasOwn(pages, q.data)) return pages[q.data](chat, id);
+  return menu(chat, id, q.from.first_name);
 }
 function remove(name) {
   stop(name);
@@ -393,11 +527,13 @@ function remove(name) {
   let offset = 0;
   for (;;) {
     try {
+      botName ||= (await tg('getMe', {})).result?.username || '';
       const r = await tg('getUpdates', { offset, timeout: 30 });
       if (!r.ok) throw new Error(r.description);
       for (const up of r.result) {
         offset = up.update_id + 1;
         if (up.message) await onMessage(up.message).catch((e) => console.error(e.message));
+        if (up.callback_query) await onCallback(up.callback_query).catch((e) => console.error(e.message));
       }
     } catch (e) { console.error('Telegram:', e.message); await new Promise((s) => setTimeout(s, 5000)); }
   }
