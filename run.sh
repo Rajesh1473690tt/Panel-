@@ -20,6 +20,13 @@ tunnel() {
   sed -i '/^PANEL_URL=/d' .env && printf '\nPANEL_URL=%s\n' "$URL" >> .env
 }
 
+# Python 3.10-3.14 for Python panels; kept outside the /root volume and installed again after a redeploy
+pythons() {
+  command -v uv >/dev/null || { curl -fsSL https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-unknown-linux-gnu.tar.gz | tar -xzf - -C /tmp && cp /tmp/uv-x86_64-unknown-linux-gnu/uv /usr/local/bin/uv; } || return
+  UV_PYTHON_INSTALL_DIR=/opt/pythons UV_CACHE_DIR=/tmp/uv-cache uv python install 3.10 3.11 3.12 3.13 3.14 && chmod -R a+rX /opt/pythons && echo "python ready"
+}
+pythons > /root/python.log 2>&1 &
+
 pid=
 trap '[ -n "$pid" ] && kill $pid 2>/dev/null; exit 0' INT TERM HUP
 
@@ -33,7 +40,7 @@ while true; do
     tmux has-session -t tunnel 2>/dev/null || { kill $pid; break; }
     timeout 60 git fetch -q 2>>$LOG || continue
     [ "$(git rev-list --count HEAD..@{u} 2>/dev/null || echo 0)" -gt 0 ] || continue
-    timeout 60 git pull -q --ff-only 2>>$LOG && node --check panel.js 2>>$LOG && { echo 'new version, restarting' >> $LOG; kill $pid; break; }
+    timeout 60 git pull -q --ff-only 2>>$LOG && node --check panel.js 2>>$LOG && { echo 'new version, restarting' >> $LOG; kill $pid; wait $pid; exec sh "$PWD/run.sh"; }
   done
   wait $pid 2>/dev/null
   sleep 5
