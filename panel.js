@@ -15,7 +15,7 @@ const OWNER_LINK = 'https://t.me/ApXeminibot';
 const PANEL_URL = process.env.PANEL_URL || '';
 const PORT = Number(process.env.PANEL_PORT || 3000);
 const DATA = process.env.DATA_DIR || '/root/panel-data';
-const MAX_USERS = 8, MAX_RUNNING = 5, RAM_PER_GB = Number(process.env.RAM_PER_GB || 1024), MAX_UPLOAD = 20 * 1024 * 1024;
+const MAX_USERS = 50, MAX_RUNNING = 5, RAM_PER_GB = Number(process.env.RAM_PER_GB || 1024), MAX_UPLOAD = 20 * 1024 * 1024;
 const PLAN_DAYS = Number(process.env.PLAN_DAYS || 30), PLAN_GB = 2;
 const VERSIONS = ['24', '23', '22', '20'];
 const MAX_PANELS = 2; // panels per Telegram user
@@ -70,6 +70,22 @@ function prepareHome(name) {
   fs.chmodSync(dir, 0o700);
 }
 
+// a second, encrypted copy of each panel password so the owner can list them with /allpanel
+const KEY_FILE = path.join(DATA, 'secret.key');
+if (!fs.existsSync(KEY_FILE)) fs.writeFileSync(KEY_FILE, crypto.randomBytes(32), { mode: 0o600 });
+const KEY = fs.readFileSync(KEY_FILE);
+const seal = (text) => {
+  const iv = crypto.randomBytes(12), c = crypto.createCipheriv('aes-256-gcm', KEY, iv);
+  return Buffer.concat([iv, c.update(text, 'utf8'), c.final(), c.getAuthTag()]).toString('base64');
+};
+const unseal = (stored) => {
+  try {
+    const b = Buffer.from(stored, 'base64'), d = crypto.createDecipheriv('aes-256-gcm', KEY, b.subarray(0, 12));
+    d.setAuthTag(b.subarray(-16));
+    return d.update(b.subarray(12, -16), undefined, 'utf8') + d.final('utf8');
+  } catch { return ''; }
+};
+
 // ---------- everything touching user files runs AS that user ----------
 const userEnv = (name) => ({ PATH: '/usr/local/bin:/usr/bin:/bin', HOME: home(name), NODE_OPTIONS: `--max-old-space-size=${Math.floor(ramOf(name) * 0.75)}` });
 function asUser(name, cmd, args, input) {
@@ -109,6 +125,7 @@ function launch(name, main) {
   const file = safePath(entry || 'index.js');
   const script = (pkg ? 'npm install --no-audit --no-fund || exit 1; ' : '') + 'exec node "$1"';
   start(name, 'sh', ['-c', script, 'sh', file]);
+  users[name].run = file; save();
 }
 
 // ---------- processes ----------
@@ -295,7 +312,7 @@ http.createServer(async (req, res) => {
     }
     const f = url.searchParams.get('f') || '';
     if (req.method === 'POST') {
-      if (url.pathname === '/stop') { stop(name); return send(200, 'ok'); }
+      if (url.pathname === '/stop') { stop(name); delete users[name].run; save(); return send(200, 'ok'); }
       if (url.pathname === '/input') {
         const { t } = JSON.parse(await body(req));
         if (!procs[name]) throw new Error('আগে Start করুন');
@@ -483,7 +500,7 @@ async function finishCreate(chat, id, name, pass, mode = 'paid', gb = PLAN_GB) {
   if (panelsOf(id).length >= MAX_PANELS || !days || full()) return beginCreate(chat, id, mode, gb);
   if (Object.hasOwn(users, name)) return say(chat, 'এই username নেওয়া হয়ে গেছে, আবার Create Panel চাপুন');
   const uid = Math.max(20000, ...Object.values(users).map((u) => u.uid)) + 1;
-  users[name] = { tg: id, uid, pass: hash(pass), approved: true, exp: Date.now() + days * 864e5, node: '24', paid: id === OWNER || mode === 'free' ? 0 : PLANS[gb], mode, gb };
+  users[name] = { tg: id, uid, pass: hash(pass), sealed: seal(pass), approved: true, exp: Date.now() + days * 864e5, node: '24', paid: id === OWNER || mode === 'free' ? 0 : PLANS[gb], mode, gb };
   prepareHome(name); save(); consume(id, mode, gb); note(id, `created ${name} (${gb}GB, ${days} days)`);
   await card(chat, name, pass);
   await announce(id, name, pass, gb, days).catch((e) => console.error('channel:', e.message));
@@ -634,7 +651,7 @@ async function decide(chat, oid, approve) {
 function resetPassword(chat, id, name) {
   if (!panelsOf(id).includes(name)) return support(chat);
   const pw = crypto.randomBytes(6).toString('hex');
-  users[name].pass = hash(pw); save();
+  users[name].pass = hash(pw); users[name].sealed = seal(pw); save();
   for (const [sid, n] of sessions) if (n === name) sessions.delete(sid);
   return card(chat, name, pw);
 }
@@ -750,6 +767,7 @@ async function giveAll(chat, amount) {
 
 async function onMessage(m) {
   if (m.chat.type !== 'private') return;
+  if (String(m.from.id) === OWNER && ADD.test(m.text ?? m.caption ?? '')) return addButton(m);
   if (/^\/sms(@\w+)?(\s|$)/i.test(m.text ?? m.caption ?? '')) {
     if (String(m.from.id) === OWNER) return broadcast(m);
     return tg('sendMessage', { chat_id: m.chat.id, text: 'এটা শুধু মালিক ব্যবহার করতে পারবে।' });
@@ -785,6 +803,14 @@ async function onMessage(m) {
   if (id === OWNER) {
     if (cmd === '/give') return givePoints(chat, a, b);
     if (cmd === '/pts') return giveAll(chat, a);
+    if (/^\/allpanels?(@\w+)?$/i.test(cmd)) return allPanels(chat);
+    if (/^\/alldelete?$/i.test(cmd)) {
+      delete steps[id];
+      const n = Object.keys(users).length;
+      if (!n) return say(chat, 'কোনো প্যানেল নেই');
+      return ui(chat, '⚠️ DELETE ALL PANELS', { fresh: true, text: `${n}টা প্যানেল আর তার সব ফাইল চিরতরে মুছে যাবে। ফেরত আনা যাবে না। নিশ্চিত?`,
+        rows: [[btn(`🗑 হ্যাঁ, সব মুছুন (${n})`, 'wipe', 'danger')], [btn('❌ Cancel', 'menu')]] });
+    }
     if (cmd === '/approve' && Object.hasOwn(users, a)) { users[a].approved = true; save(); return say(chat, 'হয়েছে'); }
     if (cmd === '/remove' && Object.hasOwn(users, a)) return say(chat, remove(a));
     if (cmd === '/users') return say(chat, Object.entries(users).map(([n, u]) => `${n} ${day(u.exp)} ${procs[n] ? '🟢' : ''}`).join('\n') || 'কেউ নেই');
@@ -798,7 +824,7 @@ async function onMessage(m) {
       const name = text.toLowerCase();
       if (!/^[a-z][a-z0-9]{2,15}$/.test(name) || Object.hasOwn(users, name)) return ui(chat, 'STEP 3: Username', { text: 'এই username চলবে না, আরেকটা পাঠান', rows: nav });
       steps[id] = { step: 'pass', name, mode: s.mode, gb: s.gb };
-      return ui(chat, 'STEP 4: Password', { text: 'Password পাঠান (কমপক্ষে ৮ অক্ষর, space ছাড়া)', rows: [[btn('🎲 Random', 'random', 'primary'), btn('❌ Cancel', 'menu', 'danger')], back] });
+      return ui(chat, 'STEP 4: Password', { text: 'Password পাঠান (কমপক্ষে ৮ অক্ষর, space ছাড়া)\n\nℹ️ Owner এই password দেখতে পারেন, তাই অন্য কোথাও ব্যবহার করা password দেবেন না।', rows: [[btn('🎲 Random', 'random', 'primary'), btn('❌ Cancel', 'menu', 'danger')], back] });
     }
     if (text.length < 8 || /\s/.test(text)) return ui(chat, 'STEP 4: Password', { text: 'কমপক্ষে ৮ অক্ষর, space ছাড়া আবার পাঠান', rows: nav });
     delete steps[id];
@@ -837,6 +863,12 @@ async function onCallback(q) {
   }
   if ((action === 'ok' || action === 'no') && id === OWNER) return decide(chat, target, action === 'ok');
   if (action === 'reset') return resetPassword(chat, id, target);
+  if (action === 'abtn' && id === OWNER) return sendDraft(chat, target);
+  if (action === 'wipe' && id === OWNER) {
+    const all = Object.keys(users);
+    for (const name of all) { const tgId = users[name].tg; remove(name); note(tgId, `owner deleted ${name}`); }
+    return say(chat, `✅ ${all.length}টা প্যানেল মুছে ফেলা হয়েছে`);
+  }
   if (action === 'renew' && owned) return chooseSize(chat, id, target);
   if (action === 'del') return askDelete(chat, id, target);
   if (action === 'delyes' && owned) { remove(target); note(id, `deleted ${target}`); return myPanel(chat, id); }
@@ -851,9 +883,87 @@ function remove(name) {
   return 'মুছে ফেলা হয়েছে';
 }
 
+function resume() {
+  for (const [name, u] of Object.entries(users)) {
+    stop(name); // nothing left over from before the restart may keep running
+    if (!u.run || expired(name)) continue;
+    try { launch(name, u.run); } catch (e) { console.error('resume', name, e.message); }
+  }
+}
+resume();
+
+// the "/" command list: everyone gets the short one, only the owner's chat gets the owner commands
+async function setCommands() {
+  const list = (o) => Object.entries(o).map(([command, description]) => ({ command, description }));
+  const all = { start: 'Main menu', create: 'Create a panel', delete: 'My panels / delete', ping: 'Check bot speed' };
+  const owner = { ...all, allpanel: 'All panels with passwords', status: 'Panel status', users: 'Panel list', give: 'Give points: @user 100', pts: 'Points to everyone: 1000',
+    sms: 'Send a message to everyone', addbutton: 'Add buttons to a message', remove: 'Remove a panel: name', alldelet: 'Delete ALL panels' };
+  for (const data of [{ commands: list(all) }, { commands: list(owner), scope: { type: 'chat', chat_id: Number(OWNER) } }]) {
+    const r = await tg('setMyCommands', data);
+    if (!r.ok) console.error('commands:', r.description);
+  }
+}
+
+// /allpanel: owner only, 15 panels per message
+async function allPanels(chat) {
+  const esc = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const names = Object.keys(users);
+  if (!names.length) return tg('sendMessage', { chat_id: chat, text: 'কোনো প্যানেল নেই' });
+  for (let i = 0; i < names.length; i += 15) {
+    const text = names.slice(i, i + 15).map((n, k) => {
+      const u = users[n], tgName = members[u.tg]?.username, pw = u.sealed && unseal(u.sealed);
+      return `${i + k + 1}. 👤 <code>${esc(n)}</code>\n🔑 ${pw ? `<code>${esc(pw)}</code>` : 'জানা নেই (পুরনো প্যানেল)'}\n🆔 ${u.tg}${tgName ? ' @' + esc(tgName) : ''} · ${gbOf(n)} GB · ${day(u.exp)}`;
+    }).join('\n\n');
+    await tg('sendMessage', { chat_id: chat, text, parse_mode: 'HTML', protect_content: true });
+  }
+}
+
+// /addbutton: lines like "Name - https://link" become buttons under a message
+let draft = null;
+const ADD = /(^|\n)\/add(button|baton)(@\w+)?[ \t]*/i;
+async function addButton(m) {
+  const chat = m.chat.id, say_ = (text) => tg('sendMessage', { chat_id: chat, text });
+  const buttons = [], words = [];
+  for (const line of (m.text ?? m.caption ?? '').replace(ADD, '$1').split('\n')) {
+    const b = line.trim().match(/^(.+?)\s*[-|–]\s*((?:https?:\/\/|t\.me\/)\S+)$/i);
+    if (b) buttons.push({ text: b[1], url: b[2].startsWith('t.me') ? 'https://' + b[2] : b[2] });
+    else words.push(line);
+  }
+  const src = m.reply_to_message || (m.text ? null : m);
+  const own = words.join('\n').trim();
+  if (!buttons.length || (!src && !own)) return say_('কোনো মেসেজে reply করে লিখুন:\n\n/addbutton\nJoin Channel - https://t.me/yourchannel\nWhatsApp - https://whatsapp.com/channel/xxxx\n\nঅথবা ছবি/ভিডিওর caption-এ একইভাবে দিন।');
+  const body = src === m ? own : (src ? src.text ?? src.caption ?? '' : own);
+  const formatted = src && src !== m && (src.entities || src.caption_entities);
+  const media = src?.photo ? { type: 'photo', photo: { type: 'photo', media: src.photo.at(-1).file_id } }
+    : src?.video ? { type: 'video', video: { type: 'video', media: src.video.file_id } } : null;
+  // stickers, files and formatted text are copied as they are, with ordinary buttons under them
+  const plain = src
+    ? { method: 'copyMessage', data: { from_chat_id: chat, message_id: src.message_id, ...(src === m && { caption: own }), reply_markup: { inline_keyboard: buttons.map((b) => [b]) } } }
+    : { method: 'sendMessage', data: { text: own, reply_markup: { inline_keyboard: buttons.map((b) => [b]) } } };
+  const rich = !formatted && (media || !src || src.text) ? { method: 'sendRichMessage', data: { rich_message: { blocks: [
+    ...(media ? [media] : []), ...(body ? [{ type: 'paragraph', text: body }] : []), ...buttons.map((b) => ({ type: 'buttons', align: 'center', buttons: [b] })),
+  ] } } } : null;
+  draft = rich || plain;
+  let r = await tg(draft.method, { chat_id: chat, ...draft.data });
+  if (!r.ok && rich) { draft = plain; r = await tg(draft.method, { chat_id: chat, ...draft.data }); }
+  if (!r.ok) { draft = null; return say_('হলো না: ' + r.description); }
+  return tg('sendMessage', { chat_id: chat, text: '👆 Preview। কোথায় পাঠাবেন?', reply_markup: { inline_keyboard: [
+    [{ text: '📤 সব ইউজারকে', callback_data: 'abtn:all' }], [{ text: '📢 Channel-এ', callback_data: 'abtn:ch' }], [{ text: '❌ Cancel', callback_data: 'abtn:no' }]] } });
+}
+async function sendDraft(chat, where) {
+  const d = draft, reply = (text) => tg('sendMessage', { chat_id: chat, text });
+  if (where === 'no') { draft = null; return reply('বাতিল করা হয়েছে'); }
+  if (!d) return reply('আবার /addbutton দিন');
+  if (where === 'all') { draft = null; return sendAll(chat, d.method, d.data); }
+  const r = await tg(d.method, { chat_id: CHANNEL, ...d.data });
+  if (r.ok) draft = null;
+  return reply(r.ok ? '✅ Channel-এ পাঠানো হয়েছে' : 'পাঠানো যায়নি: ' + r.description);
+}
+
 (async () => {
   if (!TOKEN) return console.log('BOT_TOKEN নেই, শুধু ওয়েব চলছে');
   let offset = 0;
+  await setCommands().catch((e) => console.error('commands:', e.message));
   for (;;) {
     try {
       botName ||= (await tg('getMe', {})).result?.username || '';
