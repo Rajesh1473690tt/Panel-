@@ -17,8 +17,9 @@ const PORT = Number(process.env.PANEL_PORT || 3000);
 const DATA = process.env.DATA_DIR || '/root/panel-data';
 const MAX_USERS = 50, MAX_RUNNING = 5, RAM_PER_GB = Number(process.env.RAM_PER_GB || 1024), MAX_UPLOAD = 100 * 1024 * 1024;
 const PLAN_DAYS = Number(process.env.PLAN_DAYS || 30), PLAN_GB = 2;
-const VERSIONS = ['24', '23', '22', '20'];
-const PY_VERSIONS = ['3.14', '3.13', '3.12', '3.11', '3.10'], PY_DEFAULT = '3.12';
+const VERSIONS = ['26', '25', '24', '23', '22', '21', '20', '19', '18', '17', '16'];
+const PY_VERSIONS = ['3.15', '3.14', '3.13', '3.12', '3.11', '3.10', '3.9', '3.8'], PY_DEFAULT = '3.12';
+const NODE_DIR = process.env.NODE_DIR || '/opt/node';
 const PY_DIR = process.env.PY_DIR || '/opt/pythons'; // run.sh installs them here
 const MAX_PANELS = 2; // panels per Telegram user
 const CHANNEL = '-1005688435332', CHANNEL_LINK = 'https://t.me/nolovepanelbot12'; // new panels are announced here
@@ -60,12 +61,43 @@ function pyBin(v) {
 }
 const isPy = (name) => users[name]?.type === 'python';
 const verOf = (name) => isPy(name) ? users[name].py || PY_DEFAULT : users[name].node;
-const installed = (type) => (type === 'python' ? PY_VERSIONS : VERSIONS).filter((v) => { try { return !!(type === 'python' ? pyBin(v) : nodeBin(v)); } catch { return false; } });
+const versionsOf = (type) => type === 'python' ? PY_VERSIONS : VERSIONS;
+const have = (type, v) => { try { return !!(type === 'python' ? pyBin(v) : nodeBin(v)); } catch { return false; } };
+// official Node.js build, checked against its published SHA-256 before it is unpacked
+const NODE_INSTALL = `set -e
+base=https://nodejs.org/dist/latest-v$1.x
+t=$(mktemp -d); trap 'rm -rf "$t" "$2.tmp"' EXIT
+curl -fsSL "$base/SHASUMS256.txt" -o "$t/sums"
+f=$(grep -o "node-v$1[.0-9]*-linux-x64[.]tar[.]gz" "$t/sums" | head -n 1)
+curl -fsSL "$base/$f" -o "$t/$f"
+(cd "$t" && grep " $f" sums | sha256sum -c - >/dev/null)
+rm -rf "$2.tmp"; mkdir -p "$2.tmp"
+tar -xzf "$t/$f" -C "$2.tmp" --strip-components=1
+chmod -R a+rX "$2.tmp"; rm -rf "$2"; mv "$2.tmp" "$2"`;
+const installing = new Map();
+function install(type, v) {
+  const key = type + v;
+  if (!installing.has(key)) {
+    const [cmd, args, env] = type === 'python'
+      ? ['sh', ['-c', 'uv python install "$1" && chmod -R a+rX "$UV_PYTHON_INSTALL_DIR"', 'sh', v], { ...process.env, UV_PYTHON_INSTALL_DIR: PY_DIR, UV_CACHE_DIR: '/tmp/uv-cache' }]
+      : ['sh', ['-c', NODE_INSTALL, 'sh', v, path.join(NODE_DIR, v)], process.env];
+    installing.set(key, new Promise((resolve, reject) => {
+      const c = spawn(cmd, args, { env, stdio: ['ignore', 'ignore', 'pipe'], timeout: 600000 });
+      let err = '';
+      c.stderr.on('data', (d) => { err = (err + d).slice(-500); });
+      c.on('error', reject);
+      c.on('close', (code) => code === 0 && have(type, v) ? resolve() : reject(new Error(err || 'install failed')));
+    }).finally(() => installing.delete(key)));
+    installing.get(key).catch((e) => console.error('install', key, e.message));
+  }
+  return installing.get(key);
+}
 function nodeBin(v) {
   if (process.versions.node.split('.')[0] === v) return path.dirname(process.execPath);
   const root = '/usr/local/n/versions/node';
+  if (fs.existsSync(path.join(NODE_DIR, v, 'bin', 'node'))) return path.join(NODE_DIR, v, 'bin');
   const found = fs.existsSync(root) && fs.readdirSync(root).find((d) => d.startsWith(v + '.'));
-  if (!found) throw new Error(`Node ${v} ইনস্টল নেই, সার্ভারে bash setup.sh চালান`);
+  if (!found) throw new Error(`Node ${v} ইনস্টল নেই`);
   return path.join(root, found, 'bin');
 }
 
@@ -98,7 +130,7 @@ const unseal = (stored) => {
 };
 
 // ---------- everything touching user files runs AS that user ----------
-const userEnv = (name) => ({ PATH: '/usr/local/bin:/usr/bin:/bin', HOME: home(name), NODE_OPTIONS: `--max-old-space-size=${Math.floor(ramOf(name) * 0.75)}`, PYTHONUNBUFFERED: '1', PIP_NO_CACHE_DIR: '1' });
+const userEnv = (name) => ({ PATH: '/usr/local/bin:/usr/bin:/bin', HOME: home(name), NODE_OPTIONS: `--max-old-space-size=${Math.floor(ramOf(name) * 0.75)}`, PYTHONUNBUFFERED: '1', FORCE_COLOR: '1', npm_config_color: 'always', PIP_NO_CACHE_DIR: '1' });
 function asUser(name, cmd, args, input, timeout = 60000) {
   return new Promise((resolve, reject) => {
     const { uid } = users[name];
@@ -127,6 +159,11 @@ async function unzip(name, file) {
 }
 function launch(name, main) {
   if (expired(name)) throw new Error('মেয়াদ শেষ');
+  const type = users[name].type, want = verOf(name);
+  if (!have(type, want)) {
+    install(type, want).catch(() => {});
+    throw new Error(`${isPy(name) ? 'Python' : 'Node.js'} ${want} ইনস্টল হচ্ছে, ১-২ মিনিট পরে আবার ▶ চাপুন`);
+  }
   if (isPy(name)) {
     const v = verOf(name), file = safePath(main || 'main.py'), venv = './.venv-' + v;
     const script = 'set -e; [ -x "$3/bin/pip" ] || "$2" -m venv "$3"; [ ! -f requirements.txt ] || "$3/bin/python" -m pip install --disable-pip-version-check -r requirements.txt; exec "$3/bin/python" "$1"';
@@ -152,6 +189,18 @@ const logs = {};
 const addLog = (name, d) => { logs[name] = ((logs[name] || '') + d).slice(-20000); };
 const running = () => Object.keys(procs).length;
 
+// the container has one network card for everyone, so this is the whole server's traffic
+function netBytes() {
+  try {
+    return fs.readFileSync('/proc/net/dev', 'utf8').split('\n').slice(2).reduce((sum, line) => {
+      const [face, data] = line.split(':');
+      if (!data || face.trim() === 'lo') return sum;
+      const n = data.trim().split(/\s+/).map(Number);
+      return [sum[0] + n[0], sum[1] + n[8]];
+    }, [0, 0]);
+  } catch { return [0, 0]; }
+}
+const netUse = (name) => procs[name] ? netBytes().map((n, i) => Math.max(0, n - procs[name].net[i])) : [0, 0];
 function procsOfUid(uid) {
   const list = [];
   for (const pid of fs.readdirSync('/proc')) {
@@ -180,7 +229,7 @@ function start(name, cmd, args) {
   env.PATH = bin + ':' + env.PATH;
   const child = spawn('prlimit', ['--nproc=64', '--fsize=104857600', '--', cmd, ...args],
     { cwd: home(name), uid, gid: uid, env });
-  procs[name] = { child, at: Date.now(), cpu: 0, mem: 0 };
+  procs[name] = { child, at: Date.now(), cpu: 0, mem: 0, net: netBytes() };
   child.stdin.on('error', () => {});
   child.stdout.on('data', (d) => addLog(name, d));
   child.stderr.on('data', (d) => addLog(name, d));
@@ -203,16 +252,49 @@ setInterval(() => {
 // ---------- web ----------
 const sessions = new Map();
 const fails = new Map();
+const PAGE_JS = String.raw`
+const ESC=String.fromCharCode(27);
+const ANSI={30:'#777',31:'#ff6b6b',32:'#7ee787',33:'#f2d55c',34:'#6cb6ff',35:'#d2a8ff',36:'#56d4dd',37:'#ddd',90:'#8b949e',91:'#ff8e8e',92:'#a5f3a5',93:'#ffe680',94:'#9ecbff',95:'#e2c5ff',96:'#8ee8ee',97:'#fff'};
+function paint(box,text){let color='',bold=false;const out=[];
+text.split(ESC).forEach((part,i)=>{if(i){const m=part.match(/^\[([0-9;]*)([A-Za-z])/);if(m){part=part.slice(m[0].length);
+if(m[2]==='m')for(const c of (m[1]||'0').split(';').map(Number)){if(c===0){color='';bold=false}else if(c===1)bold=true;else if(c===22)bold=false;else if(c===39)color='';else if(ANSI[c])color=ANSI[c]}}}
+if(!part)return;const s=document.createElement('span');s.textContent=part;if(color)s.style.color=color;if(bold)s.style.fontWeight='bold';out.push(s)});
+box.replaceChildren(...out)}
+const WORDS={js:'async await break case catch class const continue default delete do else export extends false finally for from function if import in instanceof let new null of return static super switch this throw true try typeof undefined var void while yield',
+py:'and as assert async await break class continue def del elif else except False finally for from global if import in is lambda None nonlocal not or pass raise return True try while with yield',
+sh:'if then else elif fi for while do done case esac function return export local echo cd'};
+const LANGS={js:'JavaScript',py:'Python',json:'JSON',sh:'Shell',txt:'Plain text'};
+const langOf=n=>/\.(c|m)?(j|t)sx?$/i.test(n)?'js':/\.py$/i.test(n)?'py':/\.json$/i.test(n)?'json':/(\.sh|\.env|\.ya?ml|\.toml|\.ini|^requirements\.txt|^Dockerfile)$/i.test(n.split('/').pop())?'sh':'txt';
+const safe=t=>t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+function highlight(code,lang){if(lang==='txt'||code.length>60000)return safe(code);
+const comment=lang==='py'||lang==='sh'?'#[^\\n]*':lang==='js'?'\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/':'(?!)';
+const str='"(?:\\\\.|[^"\\\\\\n])*"|\'(?:\\\\.|[^\'\\\\\\n])*\'|\x60(?:\\\\[\\s\\S]|[^\x60\\\\])*\x60';
+const re=new RegExp('('+comment+')|('+str+')|\\b(\\d+(?:\\.\\d+)?)\\b|\\b([A-Za-z_$][\\w$]*)\\b','g');
+const words=new Set((WORDS[lang]||'true false null').split(' '));let out='',last=0,m;
+while((m=re.exec(code))){out+=safe(code.slice(last,m.index));last=re.lastIndex;
+const cls=m[1]?'c':m[2]?'s':m[3]?'n':words.has(m[4])?'k':code[last]==='('?'f':/^[A-Z]/.test(m[4])?'t':'';
+out+=cls?'<i class='+cls+'>'+safe(m[0])+'</i>':safe(m[0])}
+return out+safe(code.slice(last))}
+function render(){const lang=$('lang').value;
+// every line becomes its own row, so its number stays beside it when the text wraps
+const rows=highlight($('ed').value,lang).split('\n');let open='';
+$('hl').innerHTML=rows.map(row=>{let line=open+row;for(const tag of row.match(/<i class=\w>|<\/i>/g)||[])open=tag==='</i>'?'':tag;if(open)line+='</i>';return '<div>'+(line||' ')+'</div>'}).join('')}
+function setEditor(path,text){$('fn').textContent='/ home / '+path.split('/').join(' / ');$('fn').dataset.p=path;$('ed').value=text;$('lang').value=langOf(path);render();go('Edit');$('code').scrollTop=0}
+function editorKeys(ev){const t=ev.target;if(ev.key!=='Tab'&&ev.key!=='Enter')return;
+const before=t.value.slice(0,t.selectionStart),indent=before.slice(before.lastIndexOf('\n')+1).match(/^[ \t]*/)[0];
+if(ev.key==='Enter'&&!indent)return;ev.preventDefault();t.setRangeText(ev.key==='Tab'?'  ':'\n'+indent,t.selectionStart,t.selectionEnd,'end');render()}
+`;
+
 const PAGE = `<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
 <title>Bot Panel</title><style>
 :root{color-scheme:dark;--r:#fa4244;--c:#151110}*{box-sizing:border-box}[hidden]{display:none!important}
 body{font-family:system-ui,sans-serif;background:#000;color:#fff;margin:0;padding:12px 12px 100px}
 input,button,select,textarea{font:inherit;color:#fff;background:var(--c);border:1px solid #3a2424;border-radius:14px;padding:11px;margin:3px 0}
-button{color:var(--r);font-weight:600}textarea{width:100%;height:50vh;font-family:monospace}
+button{color:var(--r);font-weight:600}
 .ctl{display:flex;gap:12px;margin-bottom:12px}.ctl button{flex:1;height:58px;border:0;border-radius:30px;font-size:24px;color:#fff}
 pre{background:var(--c);margin:0;height:52vh;overflow:auto;white-space:pre-wrap;word-break:break-all;padding:8px;font-size:13px;border-radius:14px 14px 0 0}
 #cmd{width:100%;margin:0 0 12px;border-radius:0 0 14px 14px;font-family:monospace}
-.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.card{background:var(--c);border-radius:14px;padding:14px;color:#aaa;font-size:14px}.card b{display:block;color:#fff;font-size:21px;word-break:break-all}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.card{background:var(--c);border-radius:14px;padding:14px;color:#aaa;font-size:14px}.card b{display:block;color:#fff;font-size:19px;word-break:break-all}
 #files div{display:flex;gap:12px;background:var(--c);border-radius:12px;padding:13px;margin:6px 0;word-break:break-all}#files input{width:20px;height:20px;margin:0;accent-color:var(--r)}
 #menu{position:fixed;top:0;bottom:0;left:0;width:72%;max-width:300px;background:#000;border-right:1px solid #3a2424;overflow:auto;padding:12px;z-index:2}
 #menu button{display:block;width:100%;text-align:left;padding:18px;margin:0 0 9px;border:0}#menu button.on{background:var(--r);color:#fff}
@@ -225,6 +307,15 @@ h2{margin:0 0 12px;font-weight:900;color:#fff}#files div{align-items:center;colo
 #ring{--p:0;position:relative;width:76px;height:76px;border-radius:50%;display:grid;place-items:center;background:conic-gradient(var(--r) calc(var(--p)*1%),#3a2424 0)}
 #ring::before{content:'';position:absolute;inset:8px;border-radius:50%;background:#151110}#ring b{position:relative}
 #ring::after{content:'';position:absolute;inset:-7px;border-radius:50%;border:3px solid transparent;border-top-color:#fff;animation:spin .9s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
+#code{position:relative;height:60vh;overflow:auto;background:var(--c);border-radius:14px;margin-bottom:12px}
+#wrap{position:relative;min-height:100%}
+#hl,#ed{font:14px/1.7 ui-monospace,Menlo,Consolas,monospace;letter-spacing:0;tab-size:2;white-space:pre-wrap;word-break:break-all;padding:12px 10px 12px 54px;margin:0;border:0}
+#hl{color:#e8e8e8;pointer-events:none;counter-reset:ln;min-height:60vh}#hl div{position:relative;counter-increment:ln}#hl div::before{content:counter(ln);position:absolute;left:-46px;width:34px;text-align:right;color:#4d5566;white-space:nowrap;word-break:normal}
+#ed{position:absolute;top:0;left:0;width:100%;height:100%;resize:none;overflow:hidden;background:none;color:transparent;caret-color:#fff;border-radius:0;outline:none}
+#hl i{font-style:normal}#hl .c{color:#5c6b7f;font-style:italic}#hl .s{color:#c3e88d}#hl .k{color:#ff9e64}#hl .n{color:#f78c6c}#hl .f{color:#82aaff}#hl .t{color:#ffcb6b}
+#tools{display:flex;gap:12px}#tools select{flex:1}#tools .save{flex:1.3;background:#3b82f6;color:#fff;border:2px solid #2563eb;border-radius:28px;font-weight:700}
+.card{border-left:4px solid transparent}.card.bar{border-left-color:#e6b10f}.card.off{border-left-color:var(--r)}.card b small{font-size:14px;color:#8a8a8a;font-weight:600}
+footer.foot{text-align:center;color:#555;font-size:13px;margin-top:18px}
 #login{max-width:420px;margin:0 auto;padding:18vh 20px 0;text-align:center}#login h1{font-size:30px;margin:0 0 36px}
 #login label{display:block;text-align:left;color:#777;font-size:14px;margin-bottom:22px}#login input{display:block;width:100%;background:#fff;color:#000;border:3px solid #ccd3da;border-radius:6px;margin-top:6px;font-size:18px}
 #login button{width:100%;background:#3b82f6;color:#fff;border:0;border-radius:40px;padding:19px}#login a,#login footer{display:block;color:#777;text-decoration:none;margin-top:26px;font-size:14px}
@@ -232,7 +323,7 @@ h2{margin:0 0 12px;font-weight:900;color:#fff}#files div{align-items:center;colo
 <div id=login><h1>Login to Continue</h1><label>USERNAME<input id=u autocapitalize=none autocomplete=username></label><label>PASSWORD<input id=p type=password autocomplete=current-password onkeydown="if(event.key=='Enter')login()"></label><button onclick=login()>Login</button><a href="https://t.me/ApXeminibot" target=_blank rel=noopener>FORGOT PASSWORD?</a><footer>NOLOVE Panel</footer></div>
 <div id=app hidden>
 <div id=prog hidden><div id=ring><b id=pct></b></div><span id=pname></span></div>
-<h2>NOLOVE <small id=dot></small></h2><div id=menu hidden></div><div id=sheet hidden></div>
+<h2>𝐍𝐎𝐋𝐎𝐕𝐄 𝐏𝐀𝐍𝐄𝐋 𝐁𝐎𝐓 💻 <small id=dot></small></h2><div id=menu hidden></div><div id=sheet hidden></div>
 <section id=Terminal><div class=ctl><button style="background:#4a1214" onclick=run()>▶</button><button style="background:#e6b10f" onclick=restart()>⟳</button><button style="background:var(--r)" onclick="act('/stop')">■</button></div>
 <pre id=log></pre><input id=cmd placeholder="» Type a command..." onkeydown="if(event.key=='Enter')send()">
 <div class=grid id=stats></div></section>
@@ -240,12 +331,15 @@ h2{margin:0 0 12px;font-weight:900;color:#fff}#files div{align-items:center;colo
 <div class=ctl><button class=red onclick="$('up').click()">Upload</button><button class=red onclick=newFile()>New File</button></div><input type=file id=up multiple hidden onchange=upload()>
 <p><input type=checkbox onchange=selAll(this.checked) id=all> <span id=path></span></p><div id=files></div>
 <div id=bar hidden><button onclick="move([...sel])">Move</button><button onclick="del([...sel])">Delete</button></div></section>
-<section id=Edit hidden><p id=fn></p><textarea id=ed spellcheck=false></textarea><div class=ctl><button class=red onclick=saveF()>Save</button><button class=red onclick="go('Files')">Back</button></div></section>
+<section id=Edit hidden><p id=fn></p><div id=code><div id=wrap><div id=hl></div><textarea id=ed spellcheck=false autocapitalize=none autocomplete=off autocorrect=off oninput=render() onkeydown=editorKeys(event)></textarea></div></div><div id=tools><select id=lang onchange=render()></select><button class=save onclick=saveF()>Save Content</button></div><button class=wide onclick="go('Files')">Back</button></section>
 <section id=Startup hidden><p id=vl>Version</p><select id=ver onchange=setVer()></select><p>Main file</p><input id=main></section>
 <section id=Account hidden><div class=grid id=acc></div></section>
+<footer class=foot>NOLOVE Panel © 2026</footer>
 <nav><button onclick="go('Terminal')">⌂</button><button onclick="go('Account')">👤</button><button onclick="$('menu').hidden=!$('menu').hidden">☰</button></nav></div>
 <script>
 const $=id=>document.getElementById(id);const sel=new Set();let last='',cwd='',all=[];
+${PAGE_JS}
+for(const [k,v] of Object.entries(LANGS))$('lang').append(new Option(v,k));
 async function api(p,opt={}){const r=await fetch(p,{...opt,headers:{'x-panel':'1'}});const t=await r.text();if(!r.ok){alert(t);throw new Error(t)}return t}
 const e=encodeURIComponent;
 const post=(p,d)=>api(p,{method:'POST',body:JSON.stringify(d||{})});
@@ -255,11 +349,12 @@ function go(n){for(const x of document.querySelectorAll('section'))x.hidden=x.id
 for(const b of $('menu').children)b.className=b.dataset.n===n?'on':''}
 for(const [n,i] of [['Terminal','>_'],['Files','📁'],['Startup','⚙'],['Account','👤'],['Logout','↪']]){const b=document.createElement('button');b.dataset.n=n;b.textContent=i+'   '+n;b.onclick=()=>n==='Logout'?post('/logout').then(()=>location.reload()):go(n);$('menu').append(b)}
 go('Terminal');
-function cards(id,list){$(id).replaceChildren(...list.map(([k,v])=>{const d=document.createElement('div'),b=document.createElement('b');d.className='card';d.textContent=k;b.textContent=v;d.append(b);return d}))}
+function cards(id,list){$(id).replaceChildren(...list.map(([k,v,limit,cls])=>{const d=document.createElement('div'),b=document.createElement('b');d.className='card '+(cls||'');d.textContent=k;b.textContent=v;if(limit){const m=document.createElement('small');m.textContent=' / '+limit;b.append(m)}d.append(b);return d}))}
+const size=n=>n<1048576?(n/1024).toFixed(2)+' KiB':n<1073741824?(n/1048576).toFixed(2)+' MiB':(n/1073741824).toFixed(2)+' GiB';
 async function show(){const s=await (await fetch('/state')).json();if(!s)return;
 $('login').hidden=true;$('app').hidden=false;$('dot').textContent=s.running?'🟢':'🔴';
-const u=s.up,l=$('log'),end=l.scrollHeight-l.scrollTop-l.clientHeight<40;if(l.textContent!==s.log){l.textContent=s.log;if(end)l.scrollTop=l.scrollHeight}
-cards('stats',[['Address',location.host],['Uptime',s.running?Math.floor(u/3600)+'h '+Math.floor(u/60)%60+'m '+u%60+'s':'Offline'],['CPU Load',s.cpu+'%'],['Memory',s.mem+' / '+s.ram+' MiB'],['Disk',s.used+' MiB / '+s.gb+' GiB']]);
+const u=s.up,l=$('log'),end=l.scrollHeight-l.scrollTop-l.clientHeight<40;if(l.dataset.raw!==s.log){l.dataset.raw=s.log;paint(l,s.log);if(end)l.scrollTop=l.scrollHeight}
+cards('stats',[['Address',location.host],['Uptime',s.running?Math.floor(u/3600)+'h '+Math.floor(u/60)%60+'m '+u%60+'s':'Offline',null,s.running?'bar':'off'],['CPU Load',s.cpu.toFixed(2)+'%','100%'],['Memory',s.mem+' MiB',s.ram+' MiB'],['Disk',s.used+' MiB',s.gb+' GiB'],['Server Network (Inbound)',size(s.net[0])],['Server Network (Outbound)',size(s.net[1])]]);
 cards('acc',[['Username',s.name],['Valid till',s.till],['Storage',s.gb+' GB'],[s.lang,s.ver]]);
 if(document.activeElement!==$('ver')){$('ver').replaceChildren(...s.versions.map(v=>new Option(v,v)));$('ver').value=s.ver}
 $('vl').textContent=s.lang+' version';$('main').placeholder=s.lang==='Python'?'main.py':'index.js';
@@ -286,9 +381,9 @@ async function move(list){const to=prompt('Move to folder (. = main folder)','.'
 async function del(list){if(confirm('Delete '+list.length+' item(s)?')){await act('/delete',{list});sel.clear();draw()}}
 async function rename(p){const n=prompt('New name',p.split('/').pop());if(n)await act('/rename',{from:p,name:n})}
 async function mk(){const n=prompt('Folder name');if(n)await act('/mkdir?f='+e(join(n)))}
-async function openF(p){$('ed').value=await api('/file?f='+e(p));$('fn').textContent=p;go('Edit')}
-function newFile(){const n=prompt('File name');if(!n)return;if(all.some(f=>f.p===join(n)))return alert('Already exists');$('fn').textContent=join(n);$('ed').value='';go('Edit')}
-async function saveF(){await api('/file?f='+e($('fn').textContent),{method:'PUT',body:$('ed').value});alert('Saved');show()}
+async function openF(p){setEditor(p,await api('/file?f='+e(p)))}
+function newFile(){const n=prompt('File name');if(!n)return;if(all.some(f=>f.p===join(n)))return alert('Already exists');setEditor(join(n),'')}
+async function saveF(){await api('/file?f='+e($('fn').dataset.p),{method:'PUT',body:$('ed').value});alert('Saved');show()}
 function ring(n,t){$('prog').hidden=false;$('ring').style.setProperty('--p',n);$('pct').textContent=n+'%';$('pname').textContent=t}
 function put(p,file,label){return new Promise((ok,no)=>{const x=new XMLHttpRequest();x.open('PUT','/file?f='+e(p));x.setRequestHeader('x-panel','1');
 ring(0,'Uploading '+label);
@@ -301,7 +396,7 @@ if(p.toLowerCase().endsWith('.zip')&&confirm('Unzip '+f.name+'?')){ring(100,'Unz
 if(done){ring(100,'✅ Uploaded '+done+' file(s)');await new Promise(r=>setTimeout(r,1500))}}
 catch(err){alert(err.message)}finally{$('prog').hidden=true;$('up').value='';show()}}
 async function run(){await act('/run?f='+e($('main').value))}
-async function setVer(){await act('/version',{v:$('ver').value})}
+async function setVer(){const t=await post('/version',{v:$('ver').value});if(t!=='ok')alert(t);show()}
 setInterval(()=>{if(!$('app').hidden)show()},3000);show();
 </script>`;
 
@@ -357,7 +452,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/state') {
       const out = await asUser(name, 'find', ['.', '-mindepth', '1', '(', '(', '-name', 'node_modules', '-o', '-name', '.npm', '-o', '-name', '.venv-*', '-o', '-name', '__pycache__', ')', '-prune', '-printf', '%y %P\\0', ')', '-o', '-printf', '%y %P\\0']);
       const files = out.toString().split('\0').filter((x) => x && !x.endsWith('.uploading')).map((x) => ({ d: x[0] === 'd', p: x.slice(2) })).sort((a, b) => a.p.localeCompare(b.p));
-      return send(200, JSON.stringify({ name, running: !!procs[name], up: procs[name] ? Math.floor((Date.now() - procs[name].at) / 1000) : 0, cpu: procs[name]?.cpu || 0, mem: procs[name]?.mem || 0, ram: ramOf(name), log: logs[name] || '', files, lang: isPy(name) ? 'Python' : 'Node.js', ver: verOf(name), versions: installed(users[name].type), till: day(users[name].exp), used: await usedMB(name), gb: gbOf(name) }), 'application/json');
+      return send(200, JSON.stringify({ name, running: !!procs[name], up: procs[name] ? Math.floor((Date.now() - procs[name].at) / 1000) : 0, cpu: procs[name]?.cpu || 0, mem: procs[name]?.mem || 0, ram: ramOf(name), log: logs[name] || '', files, lang: isPy(name) ? 'Python' : 'Node.js', ver: verOf(name), versions: versionsOf(users[name].type), net: netUse(name), till: day(users[name].exp), used: await usedMB(name), gb: gbOf(name) }), 'application/json');
     }
     const f = url.searchParams.get('f') || '';
     if (req.method === 'POST') {
@@ -372,10 +467,12 @@ const server = http.createServer(async (req, res) => {
       if (url.pathname === '/run') { launch(name, f); return send(200, 'ok'); }
       if (url.pathname === '/version') {
         const { v } = JSON.parse(await body(req));
-        if (!(isPy(name) ? PY_VERSIONS : VERSIONS).includes(v)) throw new Error('ভার্সন ঠিক নেই');
-        if (isPy(name)) { pyBin(v); users[name].py = v; } else { nodeBin(v); users[name].node = v; }
-        save();
-        return send(200, 'ok');
+        const type = users[name].type;
+        if (!versionsOf(type).includes(v)) throw new Error('ভার্সন ঠিক নেই');
+        users[name][isPy(name) ? 'py' : 'node'] = v; save();
+        if (have(type, v)) return send(200, 'ok');
+        install(type, v).catch(() => {});
+        return send(200, `${v} ইনস্টল হচ্ছে, ১-২ মিনিট পরে ▶ চাপুন`);
       }
       if (url.pathname === '/rename') {
         const { from, name: to } = JSON.parse(await body(req));
@@ -500,12 +597,12 @@ const invite = (chat, id, text = '') => ui(chat, '🎁 Invite & Earn', {
 
 function card(chat, name, pass) {
   const u = users[name];
-  const versions = installed(u.type);
+  const versions = versionsOf(u.type);
   const copy = [{ text: '👤 Copy Username', copy_text: { text: name } }];
   if (pass) copy.unshift({ text: '🔑 Copy Password', copy_text: { text: pass.slice(0, 256) } });
   return ui(chat, '✅ PANEL CREATED', {
     table: [['URL', PANEL_URL || '-'], ['Username', name], ...(pass ? [['Password', pass]] : []), ['Valid till', day(u.exp)],
-      ['Storage', `${gbOf(name)} GB`], ['RAM', `${ramOf(name)} MB`], [isPy(name) ? 'Python' : 'Node.js', versions.join(', ') || 'ইনস্টল হচ্ছে']],
+      ['Storage', `${gbOf(name)} GB`], ['RAM', `${ramOf(name)} MB`], [isPy(name) ? 'Python' : 'Node.js', `${versions.at(-1)} - ${versions[0]}`]],
     text: '⚠️ এখনই password কপি করে রাখুন, কাউকে দেবেন না।',
     rows: [copy, ...(PANEL_URL.startsWith('http') ? [[{ text: '🌐 Visit Panel', url: PANEL_URL }]] : []), back],
   });
@@ -1089,7 +1186,10 @@ function resume() {
   for (const [name, u] of Object.entries(users)) {
     stop(name); // nothing left over from before the restart may keep running
     if (!u.run || expired(name)) continue;
-    try { launch(name, u.run); } catch (e) { console.error('resume', name, e.message); }
+    const go = () => { if (users[name]?.run && !procs[name]) launch(name, users[name].run); };
+    // after a redeploy the chosen version has to be downloaded again first
+    const ready = have(u.type, verOf(name)) ? Promise.resolve() : install(u.type, verOf(name));
+    ready.then(go).catch((e) => console.error('resume', name, e.message));
   }
 }
 resume();

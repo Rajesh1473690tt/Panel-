@@ -20,10 +20,10 @@ tunnel() {
   sed -i '/^PANEL_URL=/d' .env && printf '\nPANEL_URL=%s\n' "$URL" >> .env
 }
 
-# Python 3.10-3.14 for Python panels; kept outside the /root volume and installed again after a redeploy
+# uv and the default Python; other Node/Python versions are fetched when a panel picks them; kept outside the /root volume and installed again after a redeploy
 pythons() {
   command -v uv >/dev/null || { curl -fsSL https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-unknown-linux-gnu.tar.gz | tar -xzf - -C /tmp && cp /tmp/uv-x86_64-unknown-linux-gnu/uv /usr/local/bin/uv; } || return
-  UV_PYTHON_INSTALL_DIR=/opt/pythons UV_CACHE_DIR=/tmp/uv-cache uv python install 3.10 3.11 3.12 3.13 3.14 && chmod -R a+rX /opt/pythons && echo "python ready"
+  UV_PYTHON_INSTALL_DIR=/opt/pythons UV_CACHE_DIR=/tmp/uv-cache uv python install 3.12 && chmod -R a+rX /opt/pythons && echo "python ready"
 }
 pythons > /root/python.log 2>&1 &
 
