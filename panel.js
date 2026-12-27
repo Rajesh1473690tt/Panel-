@@ -319,12 +319,23 @@ footer.foot{text-align:center;color:#555;font-size:13px;margin-top:18px}
 #login{max-width:420px;margin:0 auto;padding:18vh 20px 0;text-align:center}#login h1{font-size:30px;margin:0 0 36px}
 #login label{display:block;text-align:left;color:#777;font-size:14px;margin-bottom:22px}#login input{display:block;width:100%;background:#fff;color:#000;border:3px solid #ccd3da;border-radius:6px;margin-top:6px;font-size:18px}
 #login button{width:100%;background:#3b82f6;color:#fff;border:0;border-radius:40px;padding:19px}#login a,#login footer{display:block;color:#777;text-decoration:none;margin-top:26px;font-size:14px}
+body{background:radial-gradient(circle at 0 0,#3a1a66 0,transparent 45%),radial-gradient(circle at 100% 32%,#0d4a63 0,transparent 45%),#090a18 fixed;min-height:100vh}
+h2{background:linear-gradient(90deg,#4df3ff,#c56bff);-webkit-background-clip:text;background-clip:text;color:transparent;display:inline-block}h2 small{-webkit-text-fill-color:initial}
+#sub{color:#9a93b8;margin:-8px 0 14px;font-size:14px}
+#Terminal .ctl button{border:0;border-radius:20px;height:64px;font-size:16px;font-weight:700;color:#fff}
+#log,#cmd{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.14)}#log{border-radius:22px 22px 0 0}#cmd{border-radius:0 0 22px 22px}
+#stats{grid-template-columns:repeat(6,1fr)}#stats .card{grid-column:span 3;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.14);border-radius:20px}
+#stats .ring{grid-column:span 2;text-align:center;padding:14px 4px}.ring i{display:flex;width:84px;height:84px;margin:0 auto 10px;border-radius:50%;align-items:center;justify-content:center;position:relative;font-style:normal;font-weight:700;color:#fff}
+.ring i:before{content:"";position:absolute;inset:9px;border-radius:50%;background:#13142b}.ring i span{position:relative}#stats .ring b{font-size:16px}
+nav{left:12px;right:12px;gap:0;justify-content:space-around;background:#151633;border:1px solid #33355c;border-radius:26px;padding:6px 0}
+nav button{width:auto;height:auto;background:none;border:0;padding:6px;font-size:11px;font-weight:500;color:#7f82a8;display:flex;flex-direction:column;align-items:center;gap:3px}nav button.on{color:#4df3ff}
+#log{height:34vh}h2{font-size:21px}
 </style>
 <div id=login><h1>Login to Continue</h1><label>USERNAME<input id=u autocapitalize=none autocomplete=username></label><label>PASSWORD<input id=p type=password autocomplete=current-password onkeydown="if(event.key=='Enter')login()"></label><button onclick=login()>Login</button><a href="https://t.me/ApXeminibot" target=_blank rel=noopener>FORGOT PASSWORD?</a><footer>NOLOVE Panel</footer></div>
 <div id=app hidden>
 <div id=prog hidden><div id=ring><b id=pct></b></div><span id=pname></span></div>
-<h2>𝐍𝐎𝐋𝐎𝐕𝐄 𝐏𝐀𝐍𝐄𝐋 𝐁𝐎𝐓 💻 <small id=dot></small></h2><div id=menu hidden></div><div id=sheet hidden></div>
-<section id=Terminal><div class=ctl><button style="background:#4a1214" onclick=run()>▶</button><button style="background:#e6b10f" onclick=restart()>⟳</button><button style="background:var(--r)" onclick="act('/stop')">■</button></div>
+<h2>𝐍𝐎𝐋𝐎𝐕𝐄 𝐏𝐀𝐍𝐄𝐋 𝐁𝐎𝐓 <small id=dot></small></h2><div id=sub></div><div id=menu hidden></div><div id=sheet hidden></div>
+<section id=Terminal><div class=ctl><button style="background:linear-gradient(135deg,#17c3ff,#7157ff)" onclick=run()>▶ Start</button><button style="background:linear-gradient(135deg,#ffb020,#ff6a3d)" onclick=restart()>⟳ Restart</button><button style="background:linear-gradient(135deg,#ff3b73,#b5104a)" onclick="act('/stop')">■ Stop</button></div>
 <pre id=log></pre><input id=cmd placeholder="» Type a command..." onkeydown="if(event.key=='Enter')send()">
 <div class=grid id=stats></div></section>
 <section id=Files hidden><button class=wide onclick=mk()>Create Directory</button>
@@ -335,7 +346,7 @@ footer.foot{text-align:center;color:#555;font-size:13px;margin-top:18px}
 <section id=Startup hidden><p id=vl>Version</p><select id=ver onchange=setVer()></select><p>Main file</p><input id=main></section>
 <section id=Account hidden><div class=grid id=acc></div></section>
 <footer class=foot>NOLOVE Panel © 2026</footer>
-<nav><button onclick="go('Terminal')">⌂</button><button onclick="go('Account')">👤</button><button onclick="$('menu').hidden=!$('menu').hidden">☰</button></nav></div>
+<nav><button data-n=Terminal onclick="go('Terminal')"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-8 9 8M5 10v11h14V10"/></svg>Console</button><button data-n=Files onclick="go('Files')"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h6l2 3h10v11H3z"/></svg>Files</button><button data-n=Startup onclick="go('Startup')"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>Startup</button><button data-n=Account onclick="go('Account')"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8M4 21c1-6 15-6 16 0"/></svg>Account</button><button onclick="$('menu').hidden=!$('menu').hidden"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>More</button></nav></div>
 <script>
 const $=id=>document.getElementById(id);const sel=new Set();let last='',cwd='',all=[];
 ${PAGE_JS}
@@ -345,16 +356,19 @@ const e=encodeURIComponent;
 const post=(p,d)=>api(p,{method:'POST',body:JSON.stringify(d||{})});
 async function act(p,d){await post(p,d);show()}
 async function login(){await post('/login',{u:$('u').value.trim(),p:$('p').value});show()}
-function go(n){for(const x of document.querySelectorAll('section'))x.hidden=x.id!==n;$('menu').hidden=true;$('sheet').hidden=true;
+function go(n){for(const b of document.querySelectorAll('nav button[data-n]'))b.className=b.dataset.n===n?'on':'';for(const x of document.querySelectorAll('section'))x.hidden=x.id!==n;$('menu').hidden=true;$('sheet').hidden=true;
 for(const b of $('menu').children)b.className=b.dataset.n===n?'on':''}
 for(const [n,i] of [['Terminal','>_'],['Files','📁'],['Startup','⚙'],['Account','👤'],['Logout','↪']]){const b=document.createElement('button');b.dataset.n=n;b.textContent=i+'   '+n;b.onclick=()=>n==='Logout'?post('/logout').then(()=>location.reload()):go(n);$('menu').append(b)}
 go('Terminal');
 function cards(id,list){$(id).replaceChildren(...list.map(([k,v,limit,cls])=>{const d=document.createElement('div'),b=document.createElement('b');d.className='card '+(cls||'');d.textContent=k;b.textContent=v;if(limit){const m=document.createElement('small');m.textContent=' / '+limit;b.append(m)}d.append(b);return d}))}
 const size=n=>n<1048576?(n/1024).toFixed(2)+' KiB':n<1073741824?(n/1048576).toFixed(2)+' MiB':(n/1073741824).toFixed(2)+' GiB';
 async function show(){const s=await (await fetch('/state')).json();if(!s)return;
-$('login').hidden=true;$('app').hidden=false;$('dot').textContent=s.running?'🟢':'🔴';
+$('login').hidden=true;$('app').hidden=false;$('dot').textContent=s.running?'● Online':'● Offline';$('dot').style.cssText='font-size:13px;padding:6px 12px;border-radius:30px;margin-left:6px;vertical-align:middle;border:1px solid;-webkit-text-fill-color:'+(s.running?'#2dffa0':'#ff5a7a')+';color:'+(s.running?'#2dffa0':'#ff5a7a');
 const u=s.up,l=$('log'),end=l.scrollHeight-l.scrollTop-l.clientHeight<40;if(l.dataset.raw!==s.log){l.dataset.raw=s.log;paint(l,s.log);if(end)l.scrollTop=l.scrollHeight}
-cards('stats',[['Address',location.host],['Uptime',s.running?Math.floor(u/3600)+'h '+Math.floor(u/60)%60+'m '+u%60+'s':'Offline',null,s.running?'bar':'off'],['CPU Load',s.cpu.toFixed(2)+'%','100%'],['Memory',s.mem+' MiB',s.ram+' MiB'],['Disk',s.used+' MiB',s.gb+' GiB'],['Server Network (Inbound)',size(s.net[0])],['Server Network (Outbound)',size(s.net[1])]]);
+$('sub').textContent=s.name+' • '+s.lang+' '+s.ver;
+const ring=(name,pc,under,col)=>{const d=document.createElement('div'),o=document.createElement('i'),v=document.createElement('span'),b=document.createElement('b'),m=document.createElement('small');d.className='card ring';pc=Math.min(100,Math.max(0,Math.round(pc)||0));o.style.background='conic-gradient('+col+' '+pc+'%,#2a2d45 0)';v.textContent=pc+'%';o.append(v);b.textContent=name;m.textContent=under;d.append(o,b,m);return d};
+cards('stats',[['Uptime',s.running?Math.floor(u/3600)+'h '+Math.floor(u/60)%60+'m '+u%60+'s':'Offline'],['Server Network In / Out',size(s.net[0])+' / '+size(s.net[1])]]);
+$('stats').prepend(ring('CPU',s.cpu,'of 100%','#4df3ff'),ring('RAM',s.mem*100/s.ram,s.mem+' MB','#c56bff'),ring('Disk',s.used*100/(s.gb*1024),s.used+' MB','#2dffa0'));
 cards('acc',[['Username',s.name],['Valid till',s.till],['Storage',s.gb+' GB'],[s.lang,s.ver]]);
 if(document.activeElement!==$('ver')){$('ver').replaceChildren(...s.versions.map(v=>new Option(v,v)));$('ver').value=s.ver}
 $('vl').textContent=s.lang+' version';$('main').placeholder=s.lang==='Python'?'main.py':'index.js';
