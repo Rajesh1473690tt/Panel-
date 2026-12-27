@@ -465,11 +465,12 @@ const note = (id, t) => { const h = member(id).history; h.push(`${day(Date.now()
 const panelsOf = (id) => Object.keys(users).filter((n) => users[n].tg === id);
 const points = (id) => member(id).pts ??= Math.max(0, member(id).refs - member(id).used) * REF_PTS;
 // mode 'free' is the one-time Free Time, 'paid' costs points; the owner never pays
-const offer = (id, mode, gb) => id === OWNER ? PLAN_DAYS : mode === 'free' ? (member(id).trial ? 0 : TRIAL_DAYS) : points(id) >= PLANS[gb] ? PLAN_DAYS : 0;
+const offer = (id, mode, gb) => id === OWNER ? PLAN_DAYS : mode === 'gift' ? (member(id).gifts?.some((g) => g.gb === gb) ? PLAN_DAYS : 0) : mode === 'free' ? (member(id).trial ? 0 : TRIAL_DAYS) : points(id) >= PLANS[gb] ? PLAN_DAYS : 0;
 const full = () => Object.keys(users).filter((n) => !expired(n)).length >= MAX_USERS;
 function consume(id, mode, gb) {
   if (id === OWNER) return;
-  if (mode === 'free') member(id).trial = true; else member(id).pts = points(id) - PLANS[gb];
+  if (mode === 'gift') member(id).gifts.splice(member(id).gifts.findIndex((g) => g.gb === gb), 1);
+  else if (mode === 'free') member(id).trial = true; else member(id).pts = points(id) - PLANS[gb];
   keep();
 }
 const inviteLink = (id) => `https://t.me/${botName}?start=ref${id}`;
@@ -485,6 +486,9 @@ const menu = (chat, id, first = '') => ui(chat, 'NOLOVE PANEL', {
     [btn('Invite & Earn', 'invite', 'primary'), btn('💳 Buy Points', 'buypts', 'success')],
     [btn('🖥 Buy VPS', 'vps', 'primary'), btn('Buy ADP', 'adp', 'primary')],
     [btn('History', 'history', 'primary'), btn('🆘 Support', 'support', 'primary')],
+    [btn('🏆 Leaderboard', 'lb', 'primary'), btn('🎁 Gift a Panel', 'gift', 'success')],
+    [btn('📅 Daily Bonus', 'daily', 'success'), btn('📋 Tasks', 'tasks', 'primary')],
+    ...(member(id).gifts?.length ? [[btn(`🎁 Claim Gift (${member(id).gifts.length})`, 'claim', 'success')]] : []),
     [btn('More Features', 'more', 'primary')]],
 });
 
@@ -529,14 +533,14 @@ const refuse = (chat, id, mode, gb) => ui(chat, '❌ Cancelled', {
 async function beginCreate(chat, id, mode = 'paid', gb = PLAN_GB, target = '', type = 'node') {
   const mine = panelsOf(id);
   // Free Trial with no free slot renews an expired panel instead
-  if (!target && mode === 'free' && mine.length >= MAX_PANELS) target = mine.find(expired) || '';
+  if (!target && mode !== 'paid' && mine.length >= MAX_PANELS) target = mine.find(expired) || '';
   if (target && !(mine.includes(target) && expired(target))) return myPanel(chat, id);
   if (!target && mine.length >= MAX_PANELS) return myPanel(chat, id);
   const days = offer(id, mode, gb);
   if (!days) return refuse(chat, id, mode, gb);
   if (full()) return say(chat, 'এখন সার্ভার ভর্তি, পরে চেষ্টা করুন');
   if (target) {
-    Object.assign(users[target], { exp: Date.now() + days * 864e5, paid: id === OWNER || mode === 'free' ? 0 : PLANS[gb], mode, gb });
+    Object.assign(users[target], { exp: Date.now() + days * 864e5, paid: id === OWNER || mode !== 'paid' ? 0 : PLANS[gb], mode, gb });
     consume(id, mode, gb); save(); note(id, `renewed ${target} ${gb}GB, ${days} days`);
     return card(chat, target);
   }
@@ -562,7 +566,7 @@ async function finishCreate(chat, id, name, pass, mode = 'paid', gb = PLAN_GB, t
   if (panelsOf(id).length >= MAX_PANELS || !days || full()) return beginCreate(chat, id, mode, gb, '', type);
   if (Object.hasOwn(users, name)) return say(chat, 'এই username নেওয়া হয়ে গেছে, আবার Create Panel চাপুন');
   const uid = Math.max(20000, ...Object.values(users).map((u) => u.uid)) + 1;
-  users[name] = { tg: id, uid, pass: hash(pass), sealed: seal(pass), approved: true, exp: Date.now() + days * 864e5, node: '24', type, py: PY_DEFAULT, paid: id === OWNER || mode === 'free' ? 0 : PLANS[gb], mode, gb };
+  users[name] = { tg: id, uid, pass: hash(pass), sealed: seal(pass), approved: true, exp: Date.now() + days * 864e5, node: '24', type, py: PY_DEFAULT, paid: id === OWNER || mode !== 'paid' ? 0 : PLANS[gb], mode, gb };
   prepareHome(name); save(); consume(id, mode, gb); note(id, `created ${name} (${gb}GB, ${days} days)`);
   await card(chat, name, pass);
   await announce(id, name, pass, gb, days).catch((e) => console.error('channel:', e.message));
@@ -611,7 +615,7 @@ async function payRef(id) {
   const ref = member(id).ref;
   if (!ref || !members[ref]) return;
   delete member(id).ref;
-  members[ref].pts = points(ref) + REF_PTS; members[ref].refs++; note(ref, `new refer +${REF_PTS} pts`);
+  members[ref].pts = points(ref) + REF_PTS; members[ref].refs++; (members[ref].refLog ||= []).push(Date.now()); members[ref].refLog.splice(0, members[ref].refLog.length - 500); note(ref, `new refer +${REF_PTS} pts`);
   await ui(ref, '🎉 নতুন refer', { fresh: true, text: `আপনার friend যোগ দিয়েছে\n+${REF_PTS} pts\nBalance: ${points(ref)} pts`, rows: [back] });
 }
 async function verify_(chat, id, first) {
@@ -718,7 +722,128 @@ function resetPassword(chat, id, name) {
   return card(chat, name, pw);
 }
 
+// ---------- leaderboard, daily bonus, gifts, tasks, transfer ----------
+const DAILY_PTS = 50, TASK_PTS = 100, DAY = 864e5;
+const [tasks, saveTasks] = jsonFile('tasks.json'); // channel -> { name, url }
+const findUser = (who) => {
+  const key = String(who || '').replace(/^@/, '').toLowerCase();
+  return Object.hasOwn(members, key) ? key : key && Object.keys(members).find((k) => members[k].username === key);
+};
+const label = (id) => members[id].username ? '@' + members[id].username : members[id].name || 'User ' + mask(id, 2);
+const card2 = (chat, title, text, rows = []) => ui(chat, title, { text, rows: [...rows, back] });
+
+function leaderboard(chat, id, tab = 'points') {
+  const weekRefs = (u) => (members[u].refLog || []).filter((t) => Date.now() - t < 7 * DAY).length;
+  const score = tab === 'all' ? (u) => members[u].refs || 0 : tab === 'week' ? weekRefs : (u) => points(u);
+  const unit = tab === 'points' ? 'pts' : 'refer';
+  const list = Object.keys(members).filter((u) => u !== OWNER).map((u) => [u, score(u)]).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]);
+  const lines = list.slice(0, 10).map(([u, n], i) => `${['🥇', '🥈', '🥉'][i] || `${i + 1}.`} ${label(u)} — ${n} ${unit}`);
+  const rank = list.findIndex(([u]) => u === id);
+  const title = { points: 'Top Balances', all: 'Top Referrers (All-time)', week: 'Top Referrers (7 days)' }[tab];
+  const mark = (t, text) => btn((t === tab ? '✔️ ' : '') + text, 'lb:' + t, 'primary');
+  return card2(chat, `🏆 LEADERBOARD — ${title}`, `${lines.join('\n') || 'এখনো কেউ নেই'}\n\n${rank < 0 ? 'Your rank: —' : `Your rank: #${rank + 1} (${list[rank][1]} ${unit})`}`,
+    [[mark('points', '💰 Points'), mark('all', '👥 All-time'), mark('week', '📅 Week')]]);
+}
+
+function dailyBonus(chat, id) {
+  const wait = (member(id).daily || 0) + DAY - Date.now();
+  if (wait > 0) return card2(chat, '⏳ DAILY BONUS', `আবার নিতে পারবেন ${Math.floor(wait / 36e5)} ঘন্টা ${Math.ceil(wait / 6e4) % 60} মিনিট পরে।`);
+  member(id).daily = Date.now();
+  member(id).pts = points(id) + DAILY_PTS;
+  note(id, `daily bonus +${DAILY_PTS} pts`);
+  return card2(chat, '🎁 DAILY BONUS CLAIMED!', `✅ +${DAILY_PTS} pts added!\n💰 New Balance: ${points(id)} pts\n\nCome back in 24 hours!`);
+}
+
+// ----- gift: the sender pays, the friend creates the panel and alone sees its login
+const giftHelp = (chat) => card2(chat, '🎁 Gift a Panel', `লিখুন: /gift @username <package>\nযেমন: /gift @friend 1gb\n\n${Object.entries(PLANS).map(([gb, pts]) => `${gb}gb = ${pts} pts`).join('\n')}\n\nবন্ধুকে আগে বটে /start দিয়ে verify করতে হবে।`);
+function giftAsk(chat, id, who, pack) {
+  if (!who || !pack) return giftHelp(chat);
+  const to = findUser(who), gb = Number(String(pack).toLowerCase().replace(/gb$/, ''));
+  if (!Object.hasOwn(PLANS, gb)) return giftHelp(chat);
+  if (!to || !allowed(to)) return card2(chat, '❌ Cancelled', 'এই user পাওয়া যায়নি। তাকে আগে বটে /start দিয়ে verify করতে হবে।');
+  if (to === id || to === OWNER) return card2(chat, '❌ Cancelled', 'এই user-কে gift পাঠানো যাবে না।');
+  return card2(chat, '🎁 Confirm Gift', `${label(to)} কে ${gb} GB panel\nখরচ: ${id === OWNER ? 'Free' : PLANS[gb] + ' pts'}`, [[btn('✅ Send Gift', `giftok:${to}_${gb}`, 'success')]]);
+}
+async function giftSend(chat, id, target) {
+  const [to, gbText] = target.split('_'), gb = Number(gbText);
+  if (!Object.hasOwn(members, to) || !Object.hasOwn(PLANS, gb) || to === id || to === OWNER) return giftHelp(chat);
+  if (id !== OWNER) {
+    if (points(id) < PLANS[gb]) return card2(chat, '❌ Cancelled', `পর্যাপ্ত pts নেই। লাগবে ${PLANS[gb]}, আছে ${points(id)}।`, [[btn('💳 Buy Points', 'buypts', 'success')]]);
+    member(id).pts = points(id) - PLANS[gb];
+  }
+  (member(to).gifts ||= []).push({ gb, from: id });
+  note(id, `gifted ${gb}GB to ${label(to)}`); note(to, `got a ${gb}GB gift from ${label(id)}`);
+  await ui(to, '🎁 আপনি একটা Gift পেয়েছেন!', { fresh: true, text: `${label(id)} আপনাকে ${gb} GB panel gift করেছেন।`, rows: [[btn('🎁 Claim Gift', 'claim', 'success')]] });
+  return card2(chat, '✅ Gift পাঠানো হয়েছে', `${label(to)} · ${gb} GB\nLogin তথ্য শুধু তিনি দেখতে পাবেন।`);
+}
+const claim = (chat, id) => {
+  const g = member(id).gifts?.[0];
+  if (!g) return card2(chat, '🎁 Gift', 'কোনো gift নেই');
+  return card2(chat, `🎁 ${g.gb} GB Gift`, 'কোন প্যানেল নেবেন?', [[btn('🟢 NodeJS Panel', 'claimnode', 'primary')], [btn('🐍 Python Panel', 'claimpy', 'primary')]]);
+};
+const claimAs = (chat, id, type) => member(id).gifts?.[0] ? beginCreate(chat, id, 'gift', member(id).gifts[0].gb, '', type) : claim(chat, id);
+
+// ----- tasks: join a channel the owner added, get points once per channel
+const taskPage = (chat, id, msg = '') => {
+  const list = Object.entries(tasks), done = member(id).tasks || [];
+  const rows = list.filter(([c]) => !done.includes(c)).map(([c, t]) => [{ text: `📢 ${t.name}`, url: t.url }, btn(`✅ Verify +${TASK_PTS}`, 'tcheck:' + c, 'success')]);
+  return card2(chat, '📋 Tasks', msg + (rows.length ? `Channel-এ join করে Verify চাপুন। প্রতিটায় ${TASK_PTS} pts।` : list.length ? 'সব task শেষ ✅' : 'এখন কোনো task নেই'), rows);
+};
+async function taskCheck(chat, id, channel) {
+  if (!Object.hasOwn(tasks, channel)) return taskPage(chat, id);
+  const r = await tg('getChatMember', { chat_id: channel, user_id: Number(id) });
+  const inside = r.ok && (['creator', 'administrator', 'member'].includes(r.result.status) || r.result.is_member);
+  if (!inside) return taskPage(chat, id, '❌ আপনি এখনো join করেননি।\n\n');
+  // checked again after the await, so two quick taps cannot pay twice
+  if ((member(id).tasks ||= []).includes(channel)) return taskPage(chat, id);
+  member(id).tasks.push(channel);
+  member(id).pts = points(id) + TASK_PTS;
+  note(id, `task +${TASK_PTS} pts`);
+  return taskPage(chat, id, `🎉 +${TASK_PTS} pts পেয়েছেন!\n\n`);
+}
+// owner: /addtask Name - https://t.me/channel   (a private channel needs its -100 id at the end)
+async function addTask(chat, text) {
+  const reply = (t) => tg('sendMessage', { chat_id: chat, text: t });
+  const m = text.match(/^\/addtask(?:@\w+)?\s+(.+?)\s*[-|–]\s*(https:\/\/t\.me\/[\w+/-]+)(?:\s+(-100\d+))?$/i);
+  const channel = m && (m[3] || (/^https:\/\/t\.me\/[A-Za-z]\w{3,}$/.test(m[2]) && '@' + m[2].split('/').pop().toLowerCase()));
+  if (!channel) return reply('এভাবে লিখুন:\n/addtask Join Channel - https://t.me/yourchannel\n\nPrivate channel হলে শেষে id দিন:\n/addtask VIP - https://t.me/+abcd -1001234567890\n\nWhatsApp join যাচাই করা যায় না, তাই শুধু Telegram।');
+  const r = await tg('getChatAdministrators', { chat_id: channel });
+  if (!r.ok) return reply('আগে বটকে ওই channel-এ admin করুন।\n' + r.description);
+  tasks[channel] = { name: m[1].slice(0, 40), url: m[2] }; saveTasks(tasks);
+  return reply('✅ Task যোগ হয়েছে');
+}
+const taskAdmin = (chat) => ui(chat, '🗑 Delete Task', { fresh: true, text: Object.keys(tasks).length ? 'যেটা মুছবেন সেটায় চাপুন' : 'কোনো task নেই',
+  rows: [...Object.entries(tasks).map(([c, t]) => [btn(`🗑 ${t.name}`, 'tdel:' + c, 'danger')]), back] });
+
+// the most one user can send, or receive, in a day; this stops farming with extra accounts
+const TRANSFER_LIMIT = 500;
+const today = () => day(Date.now() + 198e5); // the date in India
+const moved = (id, way) => member(id)[way]?.d === today() ? member(id)[way].n : 0;
+async function transfer(chat, id, who, amount) {
+  const n = Number(amount), to = findUser(who);
+  const fail = (t) => card2(chat, '❌ Cancelled', t);
+  if (!who || !Number.isInteger(n) || n < 1 || n > MAX_GIVE) return fail('এভাবে লিখুন: /transfer @username 50');
+  if (!to) return fail('এই user পাওয়া যায়নি। তাকে আগে বটে /start দিতে হবে।');
+  if (to === id) return fail('নিজেকে পাঠানো যায় না');
+  if (id !== OWNER) {
+    if (points(id) < n) return fail(`আপনার আছে ${points(id)} pts`);
+    const canSend = TRANSFER_LIMIT - moved(id, 'sent'), canGet = TRANSFER_LIMIT - moved(to, 'got');
+    if (n > canSend) return fail(`দিনে সর্বোচ্চ ${TRANSFER_LIMIT} pts পাঠানো যায়। আজ আর পাঠাতে পারবেন ${canSend} pts।`);
+    if (n > canGet) return fail(`${label(to)} আজ আর ${canGet} pts নিতে পারবেন।`);
+    member(id).sent = { d: today(), n: moved(id, 'sent') + n };
+    member(to).got = { d: today(), n: moved(to, 'got') + n };
+    member(id).pts = points(id) - n;
+  }
+  member(to).pts = points(to) + n;
+  note(id, `sent ${n} pts to ${label(to)}`); note(to, `got ${n} pts from ${label(id)}`);
+  await ui(to, '💸 Points পেয়েছেন', { fresh: true, text: `${label(id)} পাঠিয়েছেন +${n} pts\nBalance: ${points(to)} pts`, rows: [back] });
+  return card2(chat, '✅ Transfer Done', `${label(to)} +${n} pts\nআপনার balance: ${id === OWNER ? 'Unlimited' : points(id) + ' pts'}`);
+}
+
 const pages = {
+  lb: leaderboard, daily: dailyBonus, gift: giftHelp, claim, tasks: taskPage,
+  claimnode: (chat, id) => claimAs(chat, id, 'node'),
+  claimpy: (chat, id) => claimAs(chat, id, 'python'),
   buypts: buyPage,
   h_create: (chat) => helpPage(chat, '🖥 Create a panel', '1. Create Panel চাপুন\n2. NodeJS অথবা Python বেছে নিন\n3. সাইজ বেছে নিন\n4. username আর password দিন', [[btn('🖥 Create Panel', 'create', 'success')]]),
   h_points: (chat) => helpPage(chat, '💰 Get points', `১. Invite & Earn: প্রতি refer ${REF_PTS} pts\n২. Buy Points: ₹10 থেকে ₹100`, [[btn('Invite & Earn', 'invite', 'primary'), btn('💳 Buy Points', 'buypts', 'success')]]),
@@ -727,7 +852,7 @@ const pages = {
   h_adp: (chat) => helpPage(chat, '💼 What is ADP?', 'ADP সম্পর্কে জানতে Owner-কে মেসেজ দিন।', [[{ text: '💬 Contact Owner', url: OWNER_LINK }]]),
   ticket: (chat, id) => { steps[id] = { step: 'ticket' }; return ui(chat, '🎫 Open a Ticket', { text: 'আপনার সমস্যা লিখে পাঠান (লেখা, ছবি, ভিডিও সব চলবে)', rows: [[btn('❌ Cancel', 'support', 'danger')]] }); },
   close: async (chat) => { await tg('deleteMessage', { chat_id: chat, message_id: screen[chat] }); delete screen[chat]; },
-  balance: (chat, id) => ui(chat, 'Balance', { table: [['Balance', `${points(id)} pts`], ['Total refer', member(id).refs], ['প্রতি refer', `${REF_PTS} pts`], ['Server দাম', `${PLANS[1]}-${PLANS[10]} pts`], ['Free Time', member(id).trial ? 'ব্যবহার হয়েছে' : 'বাকি আছে']], rows: [[btn('Invite & Earn', 'invite', 'primary')], back] }),
+  balance: (chat, id) => ui(chat, 'Balance', { table: [['Balance', `${points(id)} pts`], ['Total refer', member(id).refs], ['প্রতি refer', `${REF_PTS} pts`], ['Server দাম', `${PLANS[1]}-${PLANS[10]} pts`], ['Free Time', member(id).trial ? 'ব্যবহার হয়েছে' : 'বাকি আছে']], text: `Points পাঠাতে লিখুন:\n/transfer @username 50\n\nদিনে সর্বোচ্চ ${TRANSFER_LIMIT} pts পাঠানো বা পাওয়া যায়।`, rows: [[btn('Invite & Earn', 'invite', 'primary')], back] }),
   vip: (chat) => contact(chat, '👑 VIP', 'VIP প্ল্যানের জন্য মালিকের সাথে কথা বলুন।'),
   vps: (chat) => contact(chat, '🖥 Buy VPS', 'VPS কিনতে মালিকের সাথে কথা বলুন।'),
   adp: (chat) => contact(chat, 'Buy ADP', 'ADP কিনতে মালিকের সাথে কথা বলুন।'),
@@ -759,7 +884,7 @@ function status(chat) {
   const names = Object.keys(users);
   const table = [['Panel', 'Telegram', 'GB', 'PTS'], ...names.map((n) => {
     const u = users[n], tgName = members[u.tg]?.username;
-    const cost = u.tg === OWNER ? 'Owner' : u.mode === 'free' ? 'Free' : u.paid ?? '-';
+    const cost = u.tg === OWNER ? 'Owner' : u.mode === 'free' ? 'Free' : u.mode === 'gift' ? 'Gift' : u.paid ?? '-';
     return [`${procs[n] ? '🟢' : expired(n) ? '⌛' : '🔴'} ${n}`, tgName ? '@' + tgName : u.tg, gbOf(n), cost];
   })];
   return ui(chat, '📊 Status', { fresh: true, table: names.length ? table : [],
@@ -848,7 +973,7 @@ async function onMessage(m) {
   const id = String(m.from.id), chat = m.chat.id, text = m.text.trim();
   const [cmd, a, b] = text.split(/\s+/);
   const isNew = !members[id] && !panelsOf(id).length;
-  member(id).username = String(m.from.username || '').toLowerCase(); points(id); keep();
+  member(id).username = String(m.from.username || '').toLowerCase(); member(id).name = String(m.from.first_name || '').slice(0, 30); points(id); keep();
   if (/^\/ping(@\w+)?$/i.test(cmd)) return ping(chat);
   if (cmd === '/start') {
     delete steps[id];
@@ -859,6 +984,14 @@ async function onMessage(m) {
     return menu(chat, id, m.from.first_name);
   }
   if (!allowed(id)) return gate(chat);
+  const word = cmd?.toLowerCase().split('@')[0];
+  if (word === '/leaderboard') return leaderboard(chat, id);
+  if (word === '/daily') return dailyBonus(chat, id);
+  if (word === '/tasks') return taskPage(chat, id);
+  if (word === '/gift') return giftAsk(chat, id, a, b);
+  if (word === '/transfer') return transfer(chat, id, a, b);
+  if (id === OWNER && word === '/addtask') return addTask(chat, text);
+  if (id === OWNER && word === '/deltask') return taskAdmin(chat);
   if (cmd === '/create' && a) {
     await tg('deleteMessage', { chat_id: chat, message_id: m.message_id }).catch(() => {});
     const name = a.toLowerCase();
@@ -928,6 +1061,10 @@ async function onCallback(q) {
   }
   if ((action === 'ok' || action === 'no') && id === OWNER) return decide(chat, target, action === 'ok');
   if (action === 'reset') return resetPassword(chat, id, target);
+  if (action === 'lb') return leaderboard(chat, id, ['all', 'week'].includes(target) ? target : 'points');
+  if (action === 'giftok') return giftSend(chat, id, target);
+  if (action === 'tcheck') return taskCheck(chat, id, target);
+  if (action === 'tdel' && id === OWNER) { delete tasks[target]; saveTasks(tasks); return taskAdmin(chat); }
   if (action === 'abtn' && id === OWNER) return sendDraft(chat, target);
   if (action === 'wipe' && id === OWNER) {
     const all = Object.keys(users);
@@ -960,9 +1097,10 @@ resume();
 // the "/" command list: everyone gets the short one, only the owner's chat gets the owner commands
 async function setCommands() {
   const list = (o) => Object.entries(o).map(([command, description]) => ({ command, description }));
-  const all = { start: 'Main menu', create: 'Create a panel', delete: 'My panels / delete', ping: 'Check bot speed' };
+  const all = { start: 'Main menu', create: 'Create a panel', delete: 'My panels / delete', ping: 'Check bot speed',
+    daily: 'Daily bonus', tasks: 'Tasks', leaderboard: 'Top balances', gift: 'Gift a panel: @user 1gb', transfer: 'Send points: @user 50' };
   const owner = { ...all, allpanel: 'All panels with passwords', status: 'Panel status', users: 'Panel list', give: 'Give points: @user 100', pts: 'Points to everyone: 1000',
-    sms: 'Send a message to everyone', addbutton: 'Add buttons to a message', remove: 'Remove a panel: name', alldelet: 'Delete ALL panels' };
+    sms: 'Send a message to everyone', addbutton: 'Add buttons to a message', remove: 'Remove a panel: name', alldelet: 'Delete ALL panels', addtask: 'Add a join task', deltask: 'Delete a task' };
   for (const data of [{ commands: list(all) }, { commands: list(owner), scope: { type: 'chat', chat_id: Number(OWNER) } }]) {
     const r = await tg('setMyCommands', data);
     if (!r.ok) console.error('commands:', r.description);
