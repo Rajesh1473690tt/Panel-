@@ -1066,6 +1066,12 @@ async function giveAll(chat, amount) {
   ] } });
 }
 
+async function loading(chat) {
+  for (const p of [10, 30, 50, 70, 90, 100]) {
+    await ui(chat, '⏳ Processing...', { text: `𝙋𝙧𝙤𝙜𝙧𝙚𝙨𝙨 : [${'█'.repeat(p / 10)}${'░'.repeat(10 - p / 10)}] ${p}%` });
+    await new Promise((r) => setTimeout(r, 400));
+  }
+}
 async function onMessage(m) {
   if (m.chat.type !== 'private') return;
   if (String(m.from.id) === OWNER && ADD.test(m.text ?? m.caption ?? '')) return addButton(m);
@@ -1092,7 +1098,9 @@ async function onMessage(m) {
     const ref = a?.match(/^ref(\d+)$/)?.[1];
     if (isNew && ref && ref !== id && members[ref]) { member(id).ref = ref; keep(); }
     if (!allowed(id) || !(await joined(id))) { member(id).verified = false; keep(); return gate(chat); }
-    return menu(chat, id, m.from.first_name);
+    // not awaited, so the animation does not hold up other users' messages
+    loading(chat).then(() => menu(chat, id, m.from.first_name)).catch((e) => console.error(e.message));
+    return;
   }
   if (!allowed(id)) return gate(chat);
   const word = cmd?.toLowerCase().split('@')[0];
