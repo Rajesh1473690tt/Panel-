@@ -633,14 +633,16 @@ const invite = (chat, id, text = '') => ui(chat, '🎁 Invite & Earn', {
 
 function card(chat, name, pass) {
   const u = users[name];
+  // VIP servers get their own link
+  const link = PANEL_URL && gbOf(name) >= VIP_GB ? PANEL_URL.replace(/\/+$/, '') + '/vip' : PANEL_URL;
   const versions = versionsOf(u.type);
   const copy = [{ text: '👤 Copy Username', copy_text: { text: name } }];
   if (pass) copy.unshift({ text: '🔑 Copy Password', copy_text: { text: pass.slice(0, 256) } });
   return ui(chat, '✅ PANEL CREATED', {
-    table: [['URL', PANEL_URL || '-'], ['Username', name], ...(pass ? [['Password', pass]] : []), ['Valid till', day(u.exp)],
+    table: [['URL', link || '-'], ['Username', name], ...(pass ? [['Password', pass]] : []), ['Valid till', day(u.exp)],
       ['Storage', `${gbOf(name)} GB`], ['RAM', `${ramOf(name)} MB`], [isPy(name) ? 'Python' : 'Node.js', `${versions.at(-1)} - ${versions[0]}`]],
     text: '⚠️ এখনই password কপি করে রাখুন, কাউকে দেবেন না।',
-    rows: [copy, ...(PANEL_URL.startsWith('http') ? [[{ text: '🌐 Visit Panel', url: PANEL_URL }]] : []), back],
+    rows: [copy, ...(PANEL_URL.startsWith('http') ? [[{ text: '🌐 Visit Panel', url: link }]] : []), back],
   });
 }
 
