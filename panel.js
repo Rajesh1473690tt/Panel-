@@ -24,7 +24,8 @@ const PY_DIR = process.env.PY_DIR || '/opt/pythons'; // run.sh installs them her
 const MAX_PANELS = 2; // panels per Telegram user
 const CHANNEL = '-1005688435332', CHANNEL_LINK = 'https://t.me/nolovepanelbot12'; // new panels are announced here
 // size in GB -> price in points
-const PLANS = { 1: 100, 2: 200, 3: 400, 4: 600, 5: 800, 6: 1000, 7: 1200, 8: 1400, 9: 1600, 10: 1800 };
+const PLANS = { 1: 100, 2: 200, 3: 400, 4: 600, 5: 800, 6: 1000, 7: 1200, 8: 1400, 9: 1600, 10: 1800, 15: 3000, 20: 4000, 30: 6000 };
+const VIP_GB = 15; // this size and above is a VIP server
 const gbOf = (name) => users[name]?.gb || PLAN_GB;
 const ramOf = (name) => gbOf(name) * RAM_PER_GB;
 
@@ -330,6 +331,23 @@ h2{background:linear-gradient(90deg,#4df3ff,#c56bff);-webkit-background-clip:tex
 nav{left:12px;right:12px;gap:0;justify-content:space-around;background:#151633;border:1px solid #33355c;border-radius:26px;padding:6px 0}
 nav button{width:auto;height:auto;background:none;border:0;padding:6px;font-size:11px;font-weight:500;color:#7f82a8;display:flex;flex-direction:column;align-items:center;gap:3px}nav button.on{color:#4df3ff}
 #log{height:34vh}h2{font-size:21px}
+/* VIP server: black, green and amber terminal look */
+.vip body{font-family:ui-monospace,Menlo,Consolas,monospace;background:#050805;color:#c8f7c5}
+.vip input,.vip button,.vip select,.vip textarea{border-radius:3px!important;border-color:#2a4a2a;background:#0b100b;color:#c8f7c5}
+.vip h2{background:none;color:#ffb000}.vip #sub,.vip footer.foot{color:#6f9a6f}
+.vip #Terminal .ctl{gap:0}.vip #Terminal .ctl button{background:#0b100b!important;border:1px solid #2a4a2a;border-radius:0!important;color:#ffb000}
+.vip #Terminal .ctl button:first-child{color:#4dff6a}.vip #Terminal .ctl button:last-child{color:#ff5f56}
+.vip #log,.vip #cmd{background:#000;color:#6dff7e;border:1px solid #2a4a2a;border-radius:0!important}
+.vip #stats{display:block;border:1px solid #2a4a2a}
+.vip #stats .card{display:flex;align-items:center;gap:8px;text-align:left;background:none;border:0;border-bottom:1px dashed #2a4a2a;border-radius:0;padding:12px;color:#6f9a6f}
+.vip #stats .card>b{color:#c8f7c5;font-size:15px;margin-left:auto}
+.vip #stats .ring b{color:#ffb000;margin:0 auto 0 0;order:1}.vip .ring small{order:2}
+.vip .ring i{order:3;display:block;width:auto;height:auto;margin:0;background:none!important}.vip .ring i:before{display:none}.vip .ring i span{color:#c8f7c5}
+.vip .wide{background:#0b100b;border-radius:3px}.vip .red,.vip #bar button,.vip #login button,.vip #tools .save{background:#ffb000;color:#000;border:0;border-radius:3px!important}
+.vip #files div{background:#0b100b;color:#c8f7c5;border:1px solid #2a4a2a;border-radius:3px}
+.vip nav{background:#0b100b;border-color:#2a4a2a;border-radius:4px}.vip nav button{background:none;color:#6f9a6f}.vip nav button.on{color:#ffb000}
+.vip #login input{background:#000;color:#c8f7c5;border:1px solid #2a4a2a}.vip #login h1{color:#c8f7c5}
+.vip #menu,.vip #sheet,.vip #code{background:#0b100b}.vip #menu button.on{background:#ffb000;color:#000}
 </style>
 <div id=login><h1>Login to Continue</h1><label>USERNAME<input id=u autocapitalize=none autocomplete=username></label><label>PASSWORD<input id=p type=password autocomplete=current-password onkeydown="if(event.key=='Enter')login()"></label><button onclick=login()>Login</button><a href="https://t.me/ApXeminibot" target=_blank rel=noopener>FORGOT PASSWORD?</a><footer>NOLOVE Panel</footer></div>
 <div id=app hidden>
@@ -350,6 +368,7 @@ nav button{width:auto;height:auto;background:none;border:0;padding:6px;font-size
 <script>
 const $=id=>document.getElementById(id);const sel=new Set();let last='',cwd='',all=[];
 ${PAGE_JS}
+if(location.pathname==='/vip')document.documentElement.classList.add('vip');
 for(const [k,v] of Object.entries(LANGS))$('lang').append(new Option(v,k));
 async function api(p,opt={}){const r=await fetch(p,{...opt,headers:{'x-panel':'1'}});const t=await r.text();if(!r.ok){alert(t);throw new Error(t)}return t}
 const e=encodeURIComponent;
@@ -363,7 +382,7 @@ go('Terminal');
 function cards(id,list){$(id).replaceChildren(...list.map(([k,v,limit,cls])=>{const d=document.createElement('div'),b=document.createElement('b');d.className='card '+(cls||'');d.textContent=k;b.textContent=v;if(limit){const m=document.createElement('small');m.textContent=' / '+limit;b.append(m)}d.append(b);return d}))}
 const size=n=>n<1048576?(n/1024).toFixed(2)+' KiB':n<1073741824?(n/1048576).toFixed(2)+' MiB':(n/1073741824).toFixed(2)+' GiB';
 async function show(){const s=await (await fetch('/state')).json();if(!s)return;
-$('login').hidden=true;$('app').hidden=false;$('dot').textContent=s.running?'● Online':'● Offline';$('dot').style.cssText='font-size:13px;padding:6px 12px;border-radius:30px;margin-left:6px;vertical-align:middle;border:1px solid;-webkit-text-fill-color:'+(s.running?'#2dffa0':'#ff5a7a')+';color:'+(s.running?'#2dffa0':'#ff5a7a');
+$('login').hidden=true;$('app').hidden=false;document.documentElement.classList.toggle('vip',s.gb>=${VIP_GB});$('dot').textContent=s.running?'● Online':'● Offline';$('dot').style.cssText='font-size:13px;padding:6px 12px;border-radius:30px;margin-left:6px;vertical-align:middle;border:1px solid;-webkit-text-fill-color:'+(s.running?'#2dffa0':'#ff5a7a')+';color:'+(s.running?'#2dffa0':'#ff5a7a');
 const u=s.up,l=$('log'),end=l.scrollHeight-l.scrollTop-l.clientHeight<40;if(l.dataset.raw!==s.log){l.dataset.raw=s.log;paint(l,s.log);if(end)l.scrollTop=l.scrollHeight}
 $('sub').textContent=s.name+' • '+s.lang+' '+s.ver;
 const ring=(name,pc,under,col)=>{const d=document.createElement('div'),o=document.createElement('i'),v=document.createElement('span'),b=document.createElement('b'),m=document.createElement('small');d.className='card ring';pc=Math.min(100,Math.max(0,Math.round(pc)||0));o.style.background='conic-gradient('+col+' '+pc+'%,#2a2d45 0)';v.textContent=pc+'%';o.append(v);b.textContent=name;m.textContent=under;d.append(o,b,m);return d};
@@ -437,6 +456,8 @@ function receive(name, file, req, size) {
   });
 }
 
+// same page as the normal panel; /vip and VIP servers get the terminal look
+const VIP_PAGE = PAGE.replace('<title>Bot Panel</title>', '<title>VIP Server</title>').replace('<h1>Login to Continue</h1>', '<h1>👑 VIP Login</h1>');
 const server = http.createServer(async (req, res) => {
   const send = (code, data, type = 'text/plain; charset=utf-8', extra = {}) => {
     res.writeHead(code, { 'content-type': type, 'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY', ...extra });
@@ -445,6 +466,7 @@ const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://x');
     if (req.method === 'GET' && url.pathname === '/') return send(200, PAGE, 'text/html; charset=utf-8');
+    if (req.method === 'GET' && url.pathname === '/vip') return send(200, VIP_PAGE, 'text/html; charset=utf-8');
     if (req.method !== 'GET' && req.headers['x-panel'] !== '1') return send(403, 'no');
     if (url.pathname === '/login' && req.method === 'POST') {
       const { u, p } = JSON.parse(await body(req));
@@ -628,7 +650,8 @@ const chooseType = (chat, id) => {
   return ui(chat, '🖥 CREATE YOUR PANEL', { text: 'Step 1: Choose your type', rows: [[btn('🟢 NodeJS Panel', 'node', 'primary')], [btn('🐍 Python Panel', 'py', 'primary')], ...nav] });
 };
 const chooseSize = (chat, id, target = '', type = users[target]?.type) => {
-  const buttons = Object.entries(PLANS).map(([gb, pts]) => btn(`${gb} GB Disk + ${gb * RAM_PER_GB / 1024} GB RAM · ${pts} pts`, (type === 'python' ? 'p' : '') + 'gb' + gb + (target && ':' + target), 'primary'));
+  const vipRenew = target && gbOf(target) >= VIP_GB;
+  const buttons = Object.entries(PLANS).filter(([gb]) => vipRenew || gb < VIP_GB).map(([gb, pts]) => btn(`${gb} GB Disk + ${gb * RAM_PER_GB / 1024} GB RAM · ${pts} pts`, (type === 'python' ? 'p' : '') + 'gb' + gb + (target && ':' + target), 'primary'));
   const rows = [];
   for (const b of buttons) rows.push([b]);
   return ui(chat, type === 'python' ? '🐍 PYTHON PANEL' : '🟢 NODEJS PANEL', {
@@ -659,13 +682,13 @@ async function beginCreate(chat, id, mode = 'paid', gb = PLAN_GB, target = '', t
   return ui(chat, 'STEP 3: Username', { text: `${gb} GB · মেয়াদ: ${days} দিন\nUsername পাঠান (৩-১৬টা ইংরেজি অক্ষর বা সংখ্যা, প্রথমটা অক্ষর)`, rows: nav });
 }
 
-// only the ends stay visible; the number of stars does not give away the length
+// panel username and password: only the ends stay visible, stars do not give away the length
 const mask = (v, keep) => String(v).slice(0, keep) + '****' + String(v).slice(-keep);
 async function announce(id, name, pass, gb, days) {
   const tgName = members[id]?.username;
   const ok = await ui(CHANNEL, '✅ PANEL CREATED SUCCESSFULLY', {
     fresh: true, photo: START_PHOTO,
-    table: [['👤 User', tgName ? '@' + mask(tgName, 2) : '-'], ['🆔 ID', mask(id, 2)], ['🔤 Username', mask(name, 1)], ['🔑 Password', mask(pass, 1)],
+    table: [['👤 User', tgName ? '@' + tgName : '-'], ['🆔 ID', String(id)], ['🔤 Username', mask(name, 1)], ['🔑 Password', mask(pass, 1)],
       ['📦 Plan', `${gb} GB · ${days} days`], ['🖥 Type', isPy(name) ? 'PYTHON' : 'NODEJS'], ['🕒 Time', new Date().toLocaleString('en-GB', { timeZone: 'Asia/Kolkata' })]],
     rows: botName ? [[{ text: '🖥 Create Your Panel', url: `https://t.me/${botName}` }]] : [],
   });
@@ -964,7 +987,7 @@ const pages = {
   ticket: (chat, id) => { steps[id] = { step: 'ticket' }; return ui(chat, '🎫 Open a Ticket', { text: 'আপনার সমস্যা লিখে পাঠান (লেখা, ছবি, ভিডিও সব চলবে)', rows: [[btn('❌ Cancel', 'support', 'danger')]] }); },
   close: async (chat) => { await tg('deleteMessage', { chat_id: chat, message_id: screen[chat] }); delete screen[chat]; },
   balance: (chat, id) => ui(chat, 'Balance', { table: [['Balance', `${points(id)} pts`], ['Total refer', member(id).refs], ['প্রতি refer', `${REF_PTS} pts`], ['Server দাম', `${PLANS[1]}-${PLANS[10]} pts`], ['Free Time', member(id).trial ? 'ব্যবহার হয়েছে' : 'বাকি আছে']], text: `Points পাঠাতে লিখুন:\n/transfer @username 50\n\nদিনে সর্বোচ্চ ${TRANSFER_LIMIT} pts পাঠানো বা পাওয়া যায়।`, rows: [[btn('Invite & Earn', 'invite', 'primary')], back] }),
-  vip: (chat) => contact(chat, '👑 VIP', 'VIP প্ল্যানের জন্য মালিকের সাথে কথা বলুন।'),
+  vip: vipPage,
   vps: (chat) => contact(chat, '🖥 Buy VPS', 'VPS কিনতে মালিকের সাথে কথা বলুন।'),
   adp: (chat) => contact(chat, 'Buy ADP', 'ADP কিনতে মালিকের সাথে কথা বলুন।'),
   support,
@@ -977,6 +1000,15 @@ const pages = {
   freepy: (chat, id) => beginCreate(chat, id, 'free', PLAN_GB, '', 'python'),
   give: (chat, id) => { if (id !== OWNER) return; steps[id] = { step: 'give' }; return ui(chat, '➕ Give Points', { text: `লিখুন: @username 200\nএকবারে সর্বোচ্চ ${MAX_GIVE} pts`, rows: nav }); },
 };
+function vipPage(chat, id) {
+  const sizes = Object.entries(PLANS).filter(([gb]) => gb >= VIP_GB);
+  const rows = sizes.flatMap(([gb, pts]) => [[btn(`🟢 NodeJS ${gb} GB · ${pts} pts`, 'gb' + gb, 'primary')], [btn(`🐍 Python ${gb} GB · ${pts} pts`, 'pgb' + gb, 'success')]]);
+  if (PANEL_URL.startsWith('http')) rows.push([{ text: '🌐 Open VIP Page', url: PANEL_URL.replace(/\/+$/, '') + '/vip' }]);
+  return ui(chat, '👑 VIP SERVER', {
+    text: `${PLAN_DAYS} দিনের বড় সার্ভার\n${id === OWNER ? 'Owner: Free' : `আপনার balance: ${points(id)} pts`}`,
+    rows: [...rows, back],
+  });
+}
 function contact(chat, title, text) {
   return ui(chat, title, { text, rows: [[{ text: '💬 Contact Owner', url: OWNER_LINK }], back] });
 }
