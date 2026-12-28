@@ -291,7 +291,7 @@ const PAGE = `<!doctype html><meta charset=utf-8><meta name=viewport content="wi
 body{font-family:system-ui,sans-serif;background:#000;color:#fff;margin:0;padding:12px 12px 100px}
 input,button,select,textarea{font:inherit;color:#fff;background:var(--c);border:1px solid #3a2424;border-radius:14px;padding:11px;margin:3px 0}
 button{color:var(--r);font-weight:600}
-.ctl{display:flex;gap:12px;margin-bottom:12px}.ctl button{flex:1;height:58px;border:0;border-radius:30px;font-size:24px;color:#fff}
+.ctl{display:flex;gap:12px;margin-bottom:12px}.ctl button{flex:1;height:44px;padding:0 8px;border:0;border-radius:22px;font-size:16px;color:#fff}
 pre{background:var(--c);margin:0;height:52vh;overflow:auto;white-space:pre-wrap;word-break:break-all;padding:8px;font-size:13px;border-radius:14px 14px 0 0}
 #cmd{width:100%;margin:0 0 12px;border-radius:0 0 14px 14px;font-family:monospace}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.card{background:var(--c);border-radius:14px;padding:14px;color:#aaa;font-size:14px}.card b{display:block;color:#fff;font-size:19px;word-break:break-all}
@@ -299,7 +299,7 @@ pre{background:var(--c);margin:0;height:52vh;overflow:auto;white-space:pre-wrap;
 #menu{position:fixed;top:0;bottom:0;left:0;width:72%;max-width:300px;background:#000;border-right:1px solid #3a2424;overflow:auto;padding:12px;z-index:2}
 #menu button{display:block;width:100%;text-align:left;padding:18px;margin:0 0 9px;border:0}#menu button.on{background:var(--r);color:#fff}
 nav{position:fixed;bottom:16px;left:0;right:0;display:flex;justify-content:center;gap:36px}nav button{width:66px;height:58px;border-radius:30px;font-size:22px}
-.wide{width:100%;border:0;border-radius:30px;padding:17px;margin:0 0 10px}.red{background:var(--r);color:#fff;flex:1;border:0;border-radius:30px;padding:17px}
+.wide{width:100%;border:0;border-radius:22px;padding:10px;margin:0 0 10px}.red{background:var(--r);color:#fff;flex:1;border:0;border-radius:22px}
 h2{margin:0 0 12px;font-weight:900;color:#fff}#files div{align-items:center;color:#ffd9d9}#files span{flex:1}#files button{margin:0;padding:0 8px;border:0;background:none}
 #sheet{position:fixed;left:12px;right:12px;bottom:90px;z-index:3;background:#241a19;border-radius:18px;padding:12px}#sheet button,#bar button{width:100%}
 #bar{position:fixed;left:12px;right:12px;bottom:84px;display:flex;gap:10px}#bar button{background:var(--r);color:#fff}
@@ -322,7 +322,7 @@ footer.foot{text-align:center;color:#555;font-size:13px;margin-top:18px}
 body{background:radial-gradient(circle at 0 0,#3a1a66 0,transparent 45%),radial-gradient(circle at 100% 32%,#0d4a63 0,transparent 45%),#090a18 fixed;min-height:100vh}
 h2{background:linear-gradient(90deg,#4df3ff,#c56bff);-webkit-background-clip:text;background-clip:text;color:transparent;display:inline-block}h2 small{-webkit-text-fill-color:initial}
 #sub{color:#9a93b8;margin:-8px 0 14px;font-size:14px}
-#Terminal .ctl button{border:0;border-radius:20px;height:64px;font-size:16px;font-weight:700;color:#fff}
+#Terminal .ctl button{border:0;border-radius:14px;height:44px;font-size:14px;font-weight:700;color:#fff}
 #log,#cmd{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.14)}#log{border-radius:22px 22px 0 0}#cmd{border-radius:0 0 22px 22px}
 #stats{grid-template-columns:repeat(6,1fr)}#stats .card{grid-column:span 3;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.14);border-radius:20px}
 #stats .ring{grid-column:span 2;text-align:center;padding:14px 4px}.ring i{display:flex;width:84px;height:84px;margin:0 auto 10px;border-radius:50%;align-items:center;justify-content:center;position:relative;font-style:normal;font-weight:700;color:#fff}
@@ -1066,12 +1066,6 @@ async function giveAll(chat, amount) {
   ] } });
 }
 
-async function loading(chat) {
-  for (const p of [10, 30, 50, 70, 90, 100]) {
-    await ui(chat, '⏳ Processing...', { text: `𝙋𝙧𝙤𝙜𝙧𝙚𝙨𝙨 : [${'█'.repeat(p / 10)}${'░'.repeat(10 - p / 10)}] ${p}%` });
-    await new Promise((r) => setTimeout(r, 400));
-  }
-}
 async function onMessage(m) {
   if (m.chat.type !== 'private') return;
   if (String(m.from.id) === OWNER && ADD.test(m.text ?? m.caption ?? '')) return addButton(m);
@@ -1098,9 +1092,7 @@ async function onMessage(m) {
     const ref = a?.match(/^ref(\d+)$/)?.[1];
     if (isNew && ref && ref !== id && members[ref]) { member(id).ref = ref; keep(); }
     if (!allowed(id) || !(await joined(id))) { member(id).verified = false; keep(); return gate(chat); }
-    // not awaited, so the animation does not hold up other users' messages
-    loading(chat).then(() => menu(chat, id, m.from.first_name)).catch((e) => console.error(e.message));
-    return;
+    return menu(chat, id, m.from.first_name);
   }
   if (!allowed(id)) return gate(chat);
   const word = cmd?.toLowerCase().split('@')[0];
