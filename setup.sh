@@ -3,3 +3,4 @@
 apt-get install -y unzip
 npm install -g n
 for v in 20 22 23; do n download $v; done
+apt-get install -y zip

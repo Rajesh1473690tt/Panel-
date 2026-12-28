@@ -359,7 +359,7 @@ nav button{width:auto;height:auto;background:none;border:0;padding:6px;font-size
 <section id=Files hidden><button class=wide onclick=mk()>Create Directory</button>
 <div class=ctl><button class=red onclick="$('up').click()">Upload</button><button class=red onclick=newFile()>New File</button></div><input type=file id=up multiple hidden onchange=upload()>
 <p><input type=checkbox onchange=selAll(this.checked) id=all> <span id=path></span></p><div id=files></div>
-<div id=bar hidden><button onclick="move([...sel])">Move</button><button onclick="del([...sel])">Delete</button></div></section>
+<div id=bar hidden><button onclick="dl([...sel])">Download</button><button onclick="move([...sel])">Move</button><button onclick="del([...sel])">Delete</button></div></section>
 <section id=Edit hidden><p id=fn></p><div id=code><div id=wrap><div id=hl></div><textarea id=ed spellcheck=false autocapitalize=none autocomplete=off autocorrect=off oninput=render() onkeydown=editorKeys(event)></textarea></div></div><div id=tools><select id=lang onchange=render()></select><button class=save onclick=saveF()>Save Content</button></div><button class=wide onclick="go('Files')">Back</button></section>
 <section id=Startup hidden><p id=vl>Version</p><select id=ver onchange=setVer()></select><p>Main file</p><input id=main></section>
 <section id=Account hidden><div class=grid id=acc></div></section>
@@ -403,7 +403,8 @@ m.textContent='•••';m.onclick=()=>sheet(f);d.append(c,a,m);return d});
 if(cwd){const d=document.createElement('div');d.textContent='📁 ..';d.onclick=()=>open_(cwd.split('/').slice(0,-1).join('/'));rows.unshift(d)}
 $('files').replaceChildren(...rows);$('bar').hidden=!sel.size}
 function open_(p){cwd=p;sel.clear();$('all').checked=false;draw()}
-function sheet(f){const items=[['Rename',()=>rename(f.p)],['Move',()=>move([f.p])],['Delete',()=>del([f.p])]];
+function dl(list){const a=document.createElement('a');a.href='/download?'+list.map(p=>'f='+e(p)).join('&');a.download='';document.body.append(a);a.click();a.remove()}
+function sheet(f){const items=[['Download',()=>dl([f.p])],['Rename',()=>rename(f.p)],['Move',()=>move([f.p])],['Delete',()=>del([f.p])]];
 if(f.p.toLowerCase().endsWith('.zip'))items.unshift(['Unzip',()=>act('/unzip?f='+e(f.p))]);
 if(!f.d)items.unshift(['Edit',()=>openF(f.p)]);items.push(['Cancel',()=>{}]);
 $('sheet').replaceChildren(...items.map(([t,fn])=>{const b=document.createElement('button');b.textContent=t;b.onclick=()=>{$('sheet').hidden=true;fn()};return b}));$('sheet').hidden=false}
@@ -532,6 +533,22 @@ const server = http.createServer(async (req, res) => {
         }
         return send(200, 'ok');
       }
+    }
+    if (url.pathname === '/download' && req.method === 'GET') {
+      const items = url.searchParams.getAll('f').slice(0, 500).map(safePath);
+      if (!items.length) throw new Error('ফাইল বেছে নিন');
+      // one plain file goes as it is; folders and several files go as a zip, streamed so size is not limited by RAM
+      let single = false;
+      if (items.length === 1) { try { await asUser(name, 'test', ['-f', items[0]]); single = true; } catch {} }
+      const fname = single ? path.posix.basename(items[0]) : name + '-files.zip';
+      const c = spawn(single ? 'cat' : 'zip', single ? ['--', items[0]] : ['-qr', '-y', '-', ...items],
+        { cwd: home(name), uid: users[name].uid, gid: users[name].uid, env: userEnv(name), timeout: 600000, stdio: ['ignore', 'pipe', 'ignore'] });
+      await new Promise((ok, no) => { c.once('spawn', ok); c.once('error', () => no(new Error('সার্ভারে zip ইনস্টল নেই: apt install -y zip'))); });
+      res.writeHead(200, { 'content-type': 'application/octet-stream', 'x-content-type-options': 'nosniff',
+        'content-disposition': "attachment; filename*=UTF-8''" + encodeURIComponent(fname).replace(/'/g, '%27') });
+      res.on('close', () => c.kill());
+      c.stdout.pipe(res);
+      return;
     }
     if (url.pathname === '/file') {
       const file = safePath(f);
