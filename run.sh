@@ -9,14 +9,20 @@ grep -q '# panel-autostart' /root/.bashrc 2>/dev/null ||
   echo "tmux has-session -t panel 2>/dev/null || tmux new -d -s panel 'sh $PWD/run.sh' # panel-autostart" >> /root/.bashrc
 
 tunnel() {
-  tmux has-session -t tunnel 2>/dev/null && return
   CF=$(command -v cloudflared || echo /root/cloudflared)
-  [ -x "$CF" ] || { curl -fL -o "$CF" https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 && chmod +x "$CF"; } || return
-  : > /root/tunnel.log
-  tmux new -d -s tunnel "$CF tunnel --url http://localhost:3000 2>&1 | tee /root/tunnel.log"
-  sleep 15
-  URL=$(grep -o 'https://[a-z0-9]*-[a-z0-9-]*\.trycloudflare\.com' /root/tunnel.log | head -1)
-  [ -n "$URL" ] || return
+  if ! tmux has-session -t tunnel 2>/dev/null; then
+    [ -x "$CF" ] || { curl -fL -o "$CF" https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 && chmod +x "$CF"; } || return
+    : > /root/tunnel.log
+    tmux new -d -s tunnel "$CF tunnel --url http://localhost:3000 2>&1 | tee /root/tunnel.log"
+  fi
+  # wait for the link, also when the tunnel was already running, and always save it for the bot
+  URL=
+  for i in $(seq 30); do
+    URL=$(grep -o 'https://[a-z0-9]*-[a-z0-9-]*\.trycloudflare\.com' /root/tunnel.log 2>/dev/null | head -1)
+    [ -n "$URL" ] && break
+    sleep 2
+  done
+  [ -n "$URL" ] || { echo 'tunnel link not found, see /root/tunnel.log' >> $LOG; tmux kill-session -t tunnel; return 1; }
   sed -i '/^PANEL_URL=/d' .env && printf '\nPANEL_URL=%s\n' "$URL" >> .env
 }
 
